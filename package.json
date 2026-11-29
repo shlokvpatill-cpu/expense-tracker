@@ -1,7 +1,7 @@
 {
   "name": "ndp-canteen",
   "productName": "N.D. Patil Canteen",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Accounts and expenses for N.D. Patil Canteen",
   "main": "main.js",
   "private": true,
@@ -9,7 +9,8 @@
     "start": "electron .",
     "build": "node scripts/build-desktop.js",
     "android": "node scripts/build-android.js",
-    "test": "playwright test"
+    "test": "playwright test",
+    "web": "node scripts/build-web.js"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.6.0",

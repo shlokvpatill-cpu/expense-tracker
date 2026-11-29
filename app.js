@@ -46,6 +46,13 @@ const native = window.canteenDesktop || null;
 // the Android app (Capacitor) – data stays in its IndexedDB, files are shared out through the share sheet
 const isApp = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 if (isApp) document.documentElement.classList.add('app');
+// iPhone / iPad, in Safari or added to the Home Screen
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+// opened from the Home Screen as an app (the iPhone version), not in a browser tab
+const isHomeScreen = !isApp && (navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches);
+if (isHomeScreen) document.documentElement.classList.add('pwa');
+// phones and tablets without a keyboard: no keyboard-shortcut hints
+const touchOnly = isApp || isIOS || window.matchMedia('(hover: none) and (pointer: coarse)').matches;
 // phone features (Filesystem, Share, App, SystemBars) – each registered once, on first use
 const pluginCache = {};
 const plugin = name => (pluginCache[name] = pluginCache[name] || window.Capacitor.registerPlugin(name));
@@ -219,6 +226,21 @@ async function saveFile(blob, name) {
     const r = await Filesystem.writeFile({ path: name, data, directory: 'CACHE' });
     try { await Share.share({ title: name, files: [r.uri] }); } catch (e) { /* share sheet closed */ }
     return;
+  }
+  // iPhone: the share sheet offers Save to Files, WhatsApp, Mail…
+  const file = new File([blob], name, { type: blob.type || 'application/octet-stream' });
+  if (isIOS && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; }
+    catch (e) {
+      if (e.name === 'AbortError') return; // share sheet closed
+      // making the file took a moment, so Safari wants a fresh tap before it opens the share sheet
+      if (e.name === 'NotAllowedError') {
+        openModal(`<h3>File ready</h3><p class="muted" style="word-break:break-all">${esc(name)}</p>
+          <div class="actions"><button class="ghost" ${act(closeModal)}>Cancel</button>
+          <button ${act(() => { closeModal(); navigator.share({ files: [file], title: name }).catch(() => {}); })}>Save or share…</button></div>`);
+        return;
+      }
+    }
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -861,7 +883,7 @@ let appliedTheme = null;
 function applyTheme() {
   const t = S.settings.theme || 'light';
   document.documentElement.dataset.theme = t;
-  document.documentElement.classList.toggle('hide-hints', !!S.settings.hideHints);
+  document.documentElement.classList.toggle('hide-hints', !!S.settings.hideHints || touchOnly);
   if (t !== appliedTheme && native && native.setTheme) native.setTheme(t);
   appliedTheme = t;
   // window / browser bar colour matches the page background of the theme in use
@@ -880,7 +902,7 @@ darkQuery.addEventListener('change', () => { if (S) applyTheme(); });
 
 window.addEventListener('hashchange', render);
 // side menu shows its Ctrl+number shortcut (computer only)
-if (!isApp) document.querySelectorAll('#nav a').forEach((a, i) => { if (i < 10) a.insertAdjacentHTML('beforeend', `<span class="key">Ctrl+${(i + 1) % 10}</span>`); });
+if (!touchOnly) document.querySelectorAll('#nav a').forEach((a, i) => { if (i < 10) a.insertAdjacentHTML('beforeend', `<span class="key">Ctrl+${(i + 1) % 10}</span>`); });
 document.getElementById('menuBtn').addEventListener('click', () => document.getElementById('sidebar').classList.toggle('open'));
 // tapping outside the open menu on a phone closes it
 document.addEventListener('click', e => {
@@ -2515,7 +2537,7 @@ function pageSettings() {
         ${native ? `<p>All data is saved as files in <b>${esc(dataPath)}</b>. The app also keeps an automatic copy for each of the last 30 days in its <i>auto-backups</i> folder.</p>
         <p><b>Once a week, download a backup</b> (or copy the whole data folder) to a pen drive or Google Drive, so your accounts are safe even if this computer breaks.</p>
         <div class="row" style="margin-bottom:12px"><button class="ghost" ${act(() => native.openDataFolder())}>Open data folder</button></div>`
-    : isApp ? `<p>All data is saved on this phone${cloud.on() ? ' and copied to the cloud' : ''}. ${cloud.on() ? 'If the phone is lost, sign in on the new phone and everything comes back.' : '<b>Turn on cloud sync above, or take a backup every week</b> – if the app is uninstalled, a backup is the only way to get the data back.'}</p>`
+    : isApp || isIOS ? `<p>All data is saved on this phone${cloud.on() ? ' and copied to the cloud' : ''}. ${cloud.on() ? 'If the phone is lost, sign in on the new phone and everything comes back.' : '<b>Turn on cloud sync above, or take a backup every week</b> – if the app is uninstalled, a backup is the only way to get the data back.'}</p>`
     : `<p>All data is saved inside this browser on this computer. <b>Take a backup at least once a week</b> and keep the file on a pen drive, Google Drive or WhatsApp to yourself.
         If the browser data is cleared, a backup is the only way to get it back.</p>`}
         <p class="muted">Last backup: ${lb ? new Date(lb).toLocaleString('en-IN') : 'never'}</p>
@@ -2527,11 +2549,11 @@ function pageSettings() {
         <p class="hint" style="margin-top:12px">To move to a new computer: download a backup here, open the app there, and restore it.</p></div>
       <div class="card"><h2>General</h2>${general}
         <div class="field" style="margin-top:14px"><label>Theme</label>
-          <div class="tabs" style="margin:0">${[['light', '☀️ Light'], ['dark', '🌙 Dark'], ['system', isApp ? '📱 Same as phone' : '🖥️ Same as Windows']].map(([v, l]) =>
+          <div class="tabs" style="margin:0">${[['light', '☀️ Light'], ['dark', '🌙 Dark'], ['system', isApp || isIOS ? '📱 Same as phone' : '🖥️ Same as Windows']].map(([v, l]) =>
             `<button class="${(S.settings.theme || 'light') === v ? 'on' : ''}" ${act(() => setTheme(v))}>${l}</button>`).join('')}</div></div>
-        ${isApp ? '' : `<label class="check" style="margin-top:14px"><input type="checkbox" ${S.settings.hideHints ? '' : 'checked'} ${onChange(async el => { S.settings.hideHints = !el.checked; applyTheme(); await save(); render(); })}>
+        ${touchOnly ? '' : `<label class="check" style="margin-top:14px"><input type="checkbox" ${S.settings.hideHints ? '' : 'checked'} ${onChange(async el => { S.settings.hideHints = !el.checked; applyTheme(); await save(); render(); })}>
           Show keyboard shortcut hints (in the side menu and while adding expenses)</label>`}
-        ${isApp ? '' : `<div class="shortcuts"><b>Keyboard shortcuts</b>
+        ${touchOnly ? '' : `<div class="shortcuts"><b>Keyboard shortcuts</b>
           <span><kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>0</kbd></span><span>open a page (in the order of the side menu)</span>
           <span><kbd>Ctrl</kbd>+<kbd>E</kbd></span><span>add expenses</span>
           <span><kbd>Ctrl</kbd>+<kbd>N</kbd></span><span>the page's "+ Add" button</span>
@@ -2634,6 +2656,7 @@ function startReminders() {
     plugin('LocalNotifications').addListener('localNotificationActionPerformed', () => { location.hash = 'credit'; });
     return;
   }
+  if (isIOS) return; // no timed notifications for iPhone web apps (see reminderCard)
   showDesktopReminder();
   setInterval(() => showDesktopReminder(), 60000);
 }
@@ -2649,6 +2672,10 @@ function reminderCard() {
   const r = reminderSettings();
   const list = owingCustomers();
   const set = async patch => { S.settings.reminders = Object.assign(reminderSettings(), patch); await save(); render(); };
+  // iPhone Home Screen apps can't schedule notifications, so the Dashboard shows the list instead
+  if (isIOS && !isApp) return `<div class="card"><h2>Payment reminders</h2>
+    <p class="hint">iPhones don't let Home Screen apps set timed reminders. Who owes money is shown at the top of the <a href="#dashboard">Dashboard</a> every time you open the app, and on the computer and Android phone the reminder still comes at ${esc(r.time)}.</p>
+    <p class="muted" style="margin:0">${list.length ? `Right now: ${esc(reminderMessage().title)}.` : 'Right now nobody owes anything.'}</p></div>`;
   return `<div class="card"><h2>Payment reminders</h2>
     <p class="hint">A notification listing the customers who still owe money${isApp ? ', even when the app is closed' : ' (shown while the app is open, or when you next open it)'}.</p>
     <div class="row">
@@ -2738,6 +2765,8 @@ let dataPath = '';
     cloud.start();
     startReminders();
     excel.start();
+    // the web version (the iPhone Home Screen app) keeps a copy of itself so it opens without internet
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !isApp && !native) navigator.serviceWorker.register('sw.js').catch(() => {});
   } catch (e) {
     console.error(e);
     document.getElementById('view').innerHTML = native

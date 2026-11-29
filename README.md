@@ -1,6 +1,6 @@
 # Expense Tracker
 
-An expense tracker I built for a restaurant, which they now use every day to run their accounts. It started as a simple way to note down the day's sales and expenses, and grew into a complete daily accounts app for the counter, on a Windows PC and an Android phone.
+An expense tracker I built for a restaurant, which they now use every day to run their accounts. It started as a simple way to note down the day's sales and expenses, and grew into a complete daily accounts app for the counter, on a Windows PC, an Android phone and an iPhone.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
@@ -20,7 +20,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## Built with
 
-Plain HTML, CSS and JavaScript (no framework), packaged with [Electron](https://www.electronjs.org/) for Windows and [Capacitor](https://capacitorjs.com/) for Android. Optional sync uses [Supabase](https://supabase.com/).
+Plain HTML, CSS and JavaScript (no framework), packaged with [Electron](https://www.electronjs.org/) for Windows and [Capacitor](https://capacitorjs.com/) for Android, and published as an installable web app for iPhone at https://shlokvpatill-cpu.github.io/expense-tracker/. Optional sync uses [Supabase](https://supabase.com/).
 
 ## Running it
 
@@ -30,6 +30,7 @@ npm start            # run the Windows app
 npm test             # automated checks of the main tasks (uses Microsoft Edge)
 npm run build        # build the Windows app into dist/
 npm run android      # build the signed Android APK (needs the Android SDK and your own signing key)
+npm run web          # build the iPhone / web version into dist/web (published on the gh-pages branch)
 ```
 
 The app's design rules are in [DESIGN.md](DESIGN.md), and the logo files and usage guide are in [branding/](branding/).

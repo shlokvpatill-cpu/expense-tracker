@@ -42,6 +42,21 @@ The computer already has your data, so connect it before the phone.
 
 ---
 
+## 3b. Use it on an iPhone
+
+Apple only allows App Store apps to be installed normally, so the iPhone version is a **Home Screen web app**. It looks and works like an app, including without internet.
+
+1. On the iPhone, open **Safari** (not Chrome) and go to **https://shlokvpatill-cpu.github.io/expense-tracker/**
+2. Tap the **Share** button (the square with an arrow) → scroll down → **Add to Home Screen** → **Add**.
+3. Open **Canteen** from the Home Screen, tap **☰ → Settings & Backup**, and sign in to cloud sync with the same URL, key, email and password.
+
+Good to know on iPhone:
+- Always open it from the Home Screen icon, not from Safari, so it keeps its own data.
+- Keep cloud sync on: if the icon is deleted, the iPhone deletes the app's data with it, and sync brings it back.
+- Backups and Excel files open the share sheet; choose **Save to Files** or send them on WhatsApp.
+- Payment reminders can't pop up on an iPhone at a set time; the Dashboard shows who owes money instead.
+- Updates arrive by themselves the next time the app is opened with internet.
+
 ## Good to know
 
 - **The ☁ button in the top bar** shows the sync state: *Synced*, *Saving…*, *Offline* or *Sign in*. Tap it to sync right away.

@@ -2,6 +2,13 @@
 
 What changed in each version of the Expense Tracker. Newest first.
 
+## 1.7.0 – 29 Nov 2026
+**iPhone version**
+- **Use it on an iPhone:** open https://shlokvpatill-cpu.github.io/expense-tracker/ in Safari, tap Share → **Add to Home Screen**, and it opens like an app, full screen with its own icon. It works without internet and syncs with the PC and Android phone through cloud sync.
+- **Saving files on iPhone:** backups, Excel files and bills open the iPhone share sheet (Save to Files, WhatsApp, Mail).
+- iPhones don't allow timed reminders from Home Screen apps, so the customers who owe money are shown on the Dashboard instead; the PC and Android reminders are unchanged.
+- **Phones and tablets:** keyboard-shortcut hints are hidden on touch screens, typing boxes no longer make the iPhone zoom in, the screen stays clear of the notch and home bar, and the category list in Settings is more compact.
+
 ## 1.6.0 – 16 Nov 2026
 **Faster expense entry**
 - **"Usual" buttons** in Add expenses for the things bought most in the last 30 days (e.g. Chapati, Milk, Pav, Mutton). One tap adds a row with its category and vendor filled in. The buttons update by themselves as buying habits change.
