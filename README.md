@@ -20,7 +20,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## Built with
 
-Plain HTML, CSS and JavaScript (no framework), packaged with [Electron](https://www.electronjs.org/) for Windows and [Capacitor](https://capacitorjs.com/) for Android, and published as an installable web app for iPhone at https://shlokvpatill-cpu.github.io/expense-tracker/. Optional sync uses [Supabase](https://supabase.com/).
+Plain HTML, CSS and JavaScript (no framework), packaged with [Electron](https://www.electronjs.org/) for Windows and [Capacitor](https://capacitorjs.com/) for Android and iPhone (built on a Mac, see [IOS-SETUP.md](IOS-SETUP.md)), and also published as an installable web app for iPhone at https://shlokvpatill-cpu.github.io/expense-tracker/. Optional sync uses [Supabase](https://supabase.com/).
 
 ## Running it
 
@@ -31,6 +31,7 @@ npm test             # automated checks of the main tasks (uses Microsoft Edge)
 npm run build        # build the Windows app into dist/
 npm run android      # build the signed Android APK (needs the Android SDK and your own signing key)
 npm run web          # build the iPhone / web version into dist/web (published on the gh-pages branch)
+npm run ios          # on a Mac: prepare the iPhone app and open it in Xcode (see IOS-SETUP.md)
 ```
 
 The app's design rules are in [DESIGN.md](DESIGN.md), and the logo files and usage guide are in [branding/](branding/).
