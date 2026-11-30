@@ -2,6 +2,11 @@
 
 What changed in each version of the Expense Tracker. Newest first.
 
+## 1.8.0 – 30 Nov 2026
+- **Emergency Fund:** a new page for the canteen's own savings account, kept apart from the owners, with its balance, what was put in and what was taken out. The old "Recurring Account" owner and its entries were moved here by themselves. The daily amount is added on Daily Entry under the owners; it comes out of the profit left to share, but is no longer counted as an owner's drawing.
+- **Udhaar is no longer counted as profit:** credit given to customers is money they still owe, so it is shown separately ("udhaar given, counted when paid back") and only counts as business on the day it is paid back.
+- **Weekly / Monthly / Custom range on Owners and Helpers:** pick any dates to see what owners took and what helpers were paid. Monthly still shows the month-end profit share and the salary due.
+
 ## 1.7.1 – 30 Nov 2026
 - **Amounts can be typed as a sum:** type 400+150+700 in any amount box and it saves ₹1,250, showing "= ₹1,250" as you type. Multiplying works too (20x45).
 - **A sum in the description fills the amount:** "Chicken 400+150+700" in Add expenses fills in ₹1,250 by itself.

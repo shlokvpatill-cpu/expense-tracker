@@ -130,6 +130,57 @@ test('customer credit and payment keep the right balance', async ({ page }) => {
   await expect(tile(page, 'Collected')).toHaveText('₹100');
 });
 
+test('udhaar is not profit until it is paid back, and the emergency fund is kept apart from the owners', async ({ page }) => {
+  // a customer takes ₹300 on udhaar: business and profit don't change
+  await openPage(page, 'credit');
+  await page.getByRole('button', { name: '+ Add customer' }).click();
+  const add = page.getByRole('dialog', { name: 'Add regular customer' });
+  await add.getByLabel('Customer name *').fill('Suresh');
+  await add.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: '+ Credit', exact: true }).click();
+  const credit = page.getByRole('dialog', { name: 'Give credit to Suresh' });
+  await credit.getByLabel('Amount *').fill('300');
+  await credit.getByRole('button', { name: 'Save' }).click();
+  expect(await page.evaluate(() => [dayFigures(today()).business, dayFigures(today()).net])).toEqual([0, 0]);
+
+  // paying ₹100 back counts on that day
+  await page.getByRole('button', { name: 'Payment', exact: true }).click();
+  const payment = page.getByRole('dialog', { name: 'Payment from Suresh' });
+  await payment.getByLabel('Amount *').fill('100');
+  await payment.getByRole('button', { name: 'Save' }).click();
+  expect(await page.evaluate(() => dayFigures(today()).business)).toBe(100);
+
+  // money put in the fund is not an owner's drawing, but leaves less to share
+  await openPage(page, 'fund');
+  await page.getByRole('button', { name: '+ Put money in' }).click();
+  const fund = page.getByRole('dialog', { name: 'Put money in the emergency fund' });
+  await fund.getByLabel('Amount *').fill('40');
+  await fund.getByRole('button', { name: 'Save' }).click();
+  await expect(tile(page, 'Money in the fund now')).toHaveText('₹40');
+  expect(await page.evaluate(() => { const f = dayFigures(today()); return [f.withdrawn, f.toFund, f.left]; })).toEqual([0, 40, 60]);
+});
+
+test('an old "Recurring Account" owner becomes the emergency fund', async ({ page }) => {
+  await openPage(page, 'owners');
+  const after = await page.evaluate(async () => {
+    S.owners.push({ id: 'o1', name: 'Namrata', share: 100 }, { id: 'o2', name: 'Recurring Account', share: 0 });
+    S.ownerTx.push({ id: 't1', ownerId: 'o2', type: 'withdraw', amount: 2000, date: today(), month: thisMonth() },
+      { id: 't2', ownerId: 'o1', type: 'withdraw', amount: 1500, date: today(), month: thisMonth() });
+    render();
+    return { owners: S.owners.map(o => o.name), fund: S.fundTx.map(t => t.id + ':' + t.amount), drawn: dayFigures(today()).withdrawn };
+  });
+  expect(after).toEqual({ owners: ['Namrata'], fund: ['fund-t1:2000'], drawn: 1500 });
+});
+
+test('owners and helpers pages take a custom date range', async ({ page }) => {
+  await openPage(page, 'owners');
+  await page.getByRole('button', { name: 'Custom range' }).click();
+  await expect(page.locator('#view h2').filter({ hasText: 'Drawings ·' })).toBeVisible();
+  await openPage(page, 'helpers');
+  await page.getByRole('button', { name: 'Weekly' }).click();
+  await expect(page.locator('#view h2').filter({ hasText: 'Paid to helpers · Week of' })).toBeVisible();
+});
+
 test('profit report: sales minus expenses', async ({ page }) => {
   await openPage(page, 'daily');
   await page.getByLabel('Cash received from customers').fill('5000');

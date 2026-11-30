@@ -33,6 +33,7 @@ function defaultState() {
     helperTx: [],       // {id, date, helperId, type: bonus|advance|salary, amount, month, note}
     ownerTx: [],        // {id, date, ownerId, type: withdraw|share|reimburse, amount, month, note}
     creditTx: [],       // {id, date, customerId, type: credit|payment, amount, mode, note}
+    fundTx: [],         // {id, date, type: in|out, amount, note} – the canteen's emergency fund (its own savings account)
     files: []           // {id, name, type, size, date, title, category, link:{type,id}}
   };
 }
@@ -112,7 +113,33 @@ async function loadState() {
   // fill any collections added in later versions
   for (const k of Object.keys(base)) if (st[k] === undefined) st[k] = base[k];
   st.settings = Object.assign(base.settings, st.settings);
+  fixFundEntries(st);
   return st;
+}
+
+/* The canteen's savings account used to be entered as an owner with a 0% share
+   ("Recurring Account"). It is the emergency fund, not an owner: its daily amounts
+   become fund deposits. Ids are made from the old entry's id, so every device that
+   does this conversion makes the same entries and cloud sync doesn't double them.
+   Returns true when something was moved.                                        */
+function fixFundEntries(st) {
+  const isFundOwner = o => num(o.share) === 0 && /recurring|account|fund|saving/i.test(o.name || '');
+  const ids = new Set([...(st.settings.fundOwnerIds || []), ...st.owners.filter(isFundOwner).map(o => o.id)]);
+  if (!ids.size) return false;
+  let moved = false;
+  for (const t of st.ownerTx.filter(t => ids.has(t.ownerId) && t.type === 'withdraw')) {
+    if (!st.fundTx.some(x => x.id === 'fund-' + t.id)) st.fundTx.push({ id: 'fund-' + t.id, date: t.date, type: 'in', amount: t.amount, note: t.note || '' });
+    moved = true;
+  }
+  st.ownerTx = st.ownerTx.filter(t => !(ids.has(t.ownerId) && t.type === 'withdraw'));
+  // the owner itself goes, unless something else (a pocket expense) still points to it
+  for (const o of st.owners.filter(o => ids.has(o.id))) {
+    const used = st.ownerTx.some(t => t.ownerId === o.id) || st.expenses.some(e => e.paidBy === o.id) || st.vendorPayments.some(p => p.paidBy === o.id);
+    if (!used) { st.owners = st.owners.filter(x => x !== o); moved = true; }
+  }
+  const known = [...ids].sort().join();
+  if ((st.settings.fundOwnerIds || []).slice().sort().join() !== known) { st.settings.fundOwnerIds = [...ids]; moved = true; }
+  return moved;
 }
 
 async function compressImage(file) {
@@ -691,18 +718,23 @@ function figures(from, to) {
   for (const e of exps) byCat[e.category] = (byCat[e.category] || 0) + num(e.amount);
   const bonus = sum(S.helperTx.filter(t => t.type === 'bonus' && inR(t.date)), t => t.amount);
   const salary = salaryPaid(from, to);
-  const business = cash + online + credit;
+  // udhaar given is money customers still owe us, not profit; it counts on the day they pay it back
+  const business = cash + online + creditRecv;
   const net = business - expenses - bonus - salary;
   const withdrawals = S.ownerTx.filter(t => t.type === 'withdraw' && inR(t.date));
   const withdrawn = sum(withdrawals, t => t.amount);
-  return { cash, online, credit, creditRecv, business, expenses, byCat, bonus, salary, net, withdrawn, withdrawals, days: sales.length };
+  // money put aside in the emergency fund is not an owner's drawing, but it is no longer there to share
+  const toFund = sum(S.fundTx.filter(t => t.type === 'in' && inR(t.date)), t => t.amount);
+  const fromFund = sum(S.fundTx.filter(t => t.type === 'out' && inR(t.date)), t => t.amount);
+  const left = net - withdrawn - toFund;
+  return { cash, online, credit, creditRecv, business, expenses, byCat, bonus, salary, net, withdrawn, withdrawals, toFund, fromFund, left, days: sales.length };
 }
 const dayFigures = d => figures(d, d);
 const monthFigures = ym => figures(ym + '-01', monthEnd(ym));
 
 function ownerShares(ym) {
   const f = monthFigures(ym);
-  const remaining = f.net - f.withdrawn;
+  const remaining = f.left;
   return {
     f, remaining,
     rows: S.owners.map(o => {
@@ -870,6 +902,9 @@ const UI = {
   reportYear: String(new Date().getFullYear()),
   ownerMonth: thisMonth(),
   helperMonth: thisMonth(),
+  ownerPeriod: newPeriod(),
+  helperPeriod: newPeriod(),
+  fundPeriod: newPeriod('all'),
   rep: { mode: 'month', week: today(), from: addDays(today(), -29), to: today(), group: 'auto', show: 'profit' }
 };
 
@@ -880,6 +915,7 @@ const ROUTES = {
   vendors: ['Vendors', pageVendors],
   helpers: ['Helpers', pageHelpers],
   owners: ['Owners', pageOwners],
+  fund: ['Emergency Fund', pageFund],
   credit: ['Customer Credit', pageCredit],
   items: ['Item Sales', pageItems],
   bills: ['Bills & Documents', pageBills],
@@ -891,6 +927,7 @@ let currentRoute = '';
 function setTools(html) { document.getElementById('pageTools').innerHTML = html; }
 
 function render() {
+  if (S && fixFundEntries(S)) save();
   const r = ROUTES[location.hash.slice(1)] ? location.hash.slice(1) : 'dashboard';
   if (r !== currentRoute) { currentRoute = r; if (!document.querySelector('.modal')) { handlers = {}; } window.scrollTo(0, 0); }
   const [title, fn] = ROUTES[r];
@@ -1024,7 +1061,7 @@ function pageDashboard() {
   const seg = (parts, total) => parts.filter(p => p[1] > 0)
     .map(([, v, c]) => `<i style="width:${(v / total * 100).toFixed(2)}%;background:${c}"></i>`).join('');
   const legend = parts => parts.filter(p => p[1] > 0).map(([l, v, c]) => `<span style="--c:${c}">${l} ${money(v)}</span>`).join('');
-  const income = [['Cash', d.cash, '#0f766e'], ['Online', d.online, '#14b8a6'], ['Credit', d.credit, '#f59e0b']];
+  const income = [['Cash', d.cash, '#0f766e'], ['Online', d.online, '#14b8a6'], ['Udhaar collected', d.creditRecv, '#f59e0b']];
   const spent = [['Expenses', d.expenses, '#c2410c'], ['Helper bonus', d.bonus, '#fdba74'], ['Salaries', d.salary, '#9a3412']];
   const scale = Math.max(d.business, costs);
   const flow = scale > 0 ? `<div class="flow" aria-hidden="true">
@@ -1068,7 +1105,7 @@ function pageDashboard() {
       <div><div class="label">Business</div><div class="value">${money(x.business)}</div><div class="sub">${plural(x.days, "day")} entered</div></div>
       <div><div class="label">All costs</div><div class="value">${money(x.expenses + x.bonus + x.salary)}</div><div class="sub">incl. salaries ${money(x.salary)}</div></div>
       <div><div class="label">Net profit</div><div class="value ${x.net >= 0 ? 'good' : 'bad'}">${money(x.net)}</div><div class="sub">before owners' cut</div></div>
-      <div><div class="label">Left after owners</div><div class="value ${x.net - x.withdrawn >= 0 ? '' : 'bad'}">${money(x.net - x.withdrawn)}</div><div class="sub">Owners took ${money(x.withdrawn)}</div></div>
+      <div><div class="label">Left after owners</div><div class="value ${x.left >= 0 ? '' : 'bad'}">${money(x.left)}</div><div class="sub">Owners took ${money(x.withdrawn)}${x.toFund ? ` · fund ${money(x.toFund)}` : ''}</div></div>
     </div></div>`;
   const pts = periodPoints(addDays(t, -29), t, 'day');
 
@@ -1078,7 +1115,8 @@ function pageDashboard() {
         <div class="eyebrow">Today · ${fmtDay(t)} · net profit so far</div>
         <div class="hero-num ${d.net >= 0 ? 'good' : 'bad'}" data-testid="today-net">${money(d.net)}</div>
         <div class="hero-sub" data-testid="today-sub">Business <b>${money(d.business)}</b> − costs <b>${money(costs)}</b>${margin != null ? ` · ${margin}% margin` : ''}</div>
-        <div class="hero-sub" data-testid="today-left">Owners took <b>${money(d.withdrawn)}</b> · <b class="${d.net - d.withdrawn < 0 ? 'neg' : ''}">${money(d.net - d.withdrawn)}</b> left in the business</div>
+        <div class="hero-sub" data-testid="today-left">Owners took <b>${money(d.withdrawn)}</b>${d.toFund ? ` · fund ${money(d.toFund)}` : ''} · <b class="${d.left < 0 ? 'neg' : ''}">${money(d.left)}</b> left in the business</div>
+        ${d.credit ? `<div class="hero-sub muted">Udhaar given today ${money(d.credit)} – not counted until it is paid back</div>` : ''}
         ${flow}
       </div>
       ${quick}
@@ -1213,7 +1251,7 @@ function pageDaily() {
   const sharers = S.owners.filter(o => num(o.share) > 0);
   const wdStart = personFlow('withdraw', 'ownerId', lastTaken,
     () => new Set(S.ownerTx.filter(t => t.date === date && t.type === 'withdraw').map(t => t.ownerId)), sharers.length ? sharers : S.owners,
-    () => goTo('form[data-form=credit] [name=customerId]'));
+    () => goTo('form[data-form=fund] [name=amount]') || goTo('form[data-form=credit] [name=customerId]'));
   const wdForm = S.owners.length ? inlineForm([
     { name: 'ownerId', label: 'Owner', type: 'select', value: wdStart.id, options: ownerOptions() },
     { name: 'amount', label: 'Amount taken', type: 'money', required: true, cls: 'small', value: wdStart.amount },
@@ -1225,6 +1263,21 @@ function pageDaily() {
   }, 'withdraw') : `<div class="empty">Add owners on the <a href="#owners">Owners</a> page.</div>`;
   const wdRows = wds.map(w => `<tr><td>${esc(nameOf(S.owners, w.ownerId))}</td><td>${esc(w.note)}</td>
     <td class="num">${money(w.amount)}</td><td class="num"><button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.ownerTx = S.ownerTx.filter(x => x !== w); }))}>✕</button></td></tr>`);
+
+  // emergency fund: the usual amount is filled in
+  const fundToday = S.fundTx.filter(t => t.date === date && t.type === 'in');
+  const lastFund = S.fundTx.filter(t => t.type === 'in' && t.date <= date).sort(byDateDesc)[0];
+  const fundForm = inlineForm([
+    { name: 'amount', label: 'Put in emergency fund', type: 'money', required: true, cls: 'small', value: fundToday.length ? '' : (lastFund ? lastFund.amount : '') },
+    { name: 'note', label: 'Note' }
+  ], 'Add', async d => {
+    if (!d.amount) return false;
+    S.fundTx.push({ id: uid(), date, type: 'in', amount: d.amount, note: d.note });
+    await save();
+  }, 'fund');
+  formFlow.fund = { resume: () => goTo('form[data-form=credit] [name=customerId]') };
+  const fundRows = fundToday.map(t => `<tr><td>Emergency fund</td><td>${esc(t.note)}</td><td class="num">${money(t.amount)}</td>
+    <td class="num"><button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this fund entry', () => { S.fundTx = S.fundTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
 
   // customer credit
   const ctx = S.creditTx.filter(t => t.date === date && !t.opening);
@@ -1246,7 +1299,7 @@ function pageDaily() {
     <td class="num">${money(t.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => creditTxModal(t.customerId, t.type, null, t))}>Edit</button>
       <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.creditTx = S.creditTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
 
-  const kept = f.net - f.withdrawn;
+  const kept = f.left;
 
   /* progress strip: which parts of the day are filled in, and the next one to do */
   const totalQty = sum(dayItems, x => x.qty);
@@ -1290,19 +1343,22 @@ function pageDaily() {
           <button class="sm ghost" title="Copy as text to paste in WhatsApp" ${act(copy)}>⧉ Copy for WhatsApp</button></div>
         <div class="split"><span>Cash sales</span><b>${money(f.cash)}</b></div>
         <div class="split"><span>Online sales</span><b>${money(f.online)}</b></div>
-        <div class="split"><span>Credit sales (udhaar)</span><b>${money(f.credit)}</b></div>
+        ${f.creditRecv ? `<div class="split"><span>Udhaar collected</span><b>${money(f.creditRecv)}</b></div>` : ''}
         <div class="split"><span><b>Total business</b></span><b>${money(f.business)}</b></div>
         <div class="split"><span>− Expenses</span><span>${money(f.expenses)}</span></div>
         <div class="split"><span>− Helper bonuses</span><span>${money(f.bonus)}</span></div>
         ${f.salary ? `<div class="split"><span>− Salaries paid today</span><span>${money(f.salary)}</span></div>` : ''}
         <div class="split"><span>− Taken by owners today</span><span>${money(f.withdrawn)}</span></div>
+        ${f.toFund ? `<div class="split"><span>− Put in emergency fund</span><span>${money(f.toFund)}</span></div>` : ''}
         <div class="split"><span>Left in business</span><b class="${signCls(kept)}">${money(kept)}</b></div>
-        ${f.creditRecv ? `<div class="split muted"><span>Old credit collected today</span><span>${money(f.creditRecv)}</span></div>` : ''}
+        ${f.credit ? `<div class="split muted"><span>Udhaar given today (counted when paid back)</span><span>${money(f.credit)}</span></div>` : ''}
       </div>
       ${card('bonus', `${head('bonus', 'Helper daily bonus')}${bonusForm}
         ${bonuses.length ? table(['Helper', 'Note', { t: 'Amount', cls: 'num' }, ''], bonusRows) : ''}`)}
       ${card('withdraw', `${head('withdraw', 'Amount taken by owners')}${wdForm}
-        ${wds.length ? table(['Owner', 'Note', { t: 'Amount', cls: 'num' }, ''], wdRows) : ''}`)}
+        ${wds.length ? table(['Owner', 'Note', { t: 'Amount', cls: 'num' }, ''], wdRows) : ''}
+        <div style="margin-top:14px">${fundForm}</div>
+        ${fundRows.length ? table(['', 'Note', { t: 'Amount', cls: 'num' }, ''], fundRows) : ''}`)}
       ${card('credit', `${head('credit', 'Customer credit')}${creditForm}
         ${ctx.length ? table(['Customer', 'Type', { t: 'Amount', cls: 'num' }, ''], creditRows) : ''}`)}
     </div>
@@ -1319,14 +1375,15 @@ function daySummaryText(date, f) {
     `*${S.settings.name}* – ${fmtDay(date)}`,
     `Cash sales: ${money(f.cash)}`,
     `Online sales: ${money(f.online)}`,
-    f.credit ? `Credit sales: ${money(f.credit)}` : '',
+    f.creditRecv ? `Udhaar collected: ${money(f.creditRecv)}` : '',
     `*Total business: ${money(f.business)}*`,
     `Expenses: ${money(f.expenses)}`,
     f.bonus ? `Helper bonus: ${money(f.bonus)}` : '',
     f.salary ? `Salaries paid: ${money(f.salary)}` : '',
     `*Net profit: ${money(f.net)}*`,
     f.withdrawn ? `Taken by owners: ${money(f.withdrawn)}` : '',
-    f.creditRecv ? `Old credit collected: ${money(f.creditRecv)}` : ''
+    f.toFund ? `Emergency fund: ${money(f.toFund)}` : '',
+    f.credit ? `Udhaar given (to collect): ${money(f.credit)}` : ''
   ];
   return lines.filter(Boolean).join('\n');
 }
@@ -1915,34 +1972,56 @@ function helperTxModal(h, type) {
 }
 
 function pageHelpers() {
-  const ym = UI.helperMonth;
-  setTools(`${monthPicker(ym, m => { UI.helperMonth = m; render(); })}<button ${act(() => helperModal())}>+ Add helper</button>`);
-  const rows = S.helpers.map(h => {
-    const m = helperMonth(h, ym);
-    const active = helperActiveInMonth(h, ym);
-    return `<tr>
-      <td><b>${esc(h.name)}</b> ${active ? '' : '<span class="pill">not working this month</span>'}<br><small class="muted">${esc(h.phone || '')} ${h.from ? '· since ' + fmtDate(h.from) : ''}${h.till ? ' · left ' + fmtDate(h.till) : ''}</small></td>
-      <td class="num">${money(m.salary)}</td><td class="num">${money(m.bonus)}</td><td class="num">${money(m.salary + m.bonus)}</td>
-      <td class="num">${money(m.paid)}</td><td class="num"><b class="${m.due > 0 ? 'neg' : ''}">${money(m.due)}</b></td>
-      <td class="num" style="white-space:nowrap">
+  const P = UI.helperPeriod, r = periodRange(P);
+  setTools(`<button ${act(() => helperModal())}>+ Add helper</button>`);
+  const actions = h => `<td class="num" style="white-space:nowrap">
         <button class="sm ghost" ${act(() => helperTxModal(h, 'bonus'))}>+ Bonus</button>
         <button class="sm" ${act(() => helperTxModal(h, 'salary'))}>Pay</button>
         <button class="link" ${act(() => helperModal(h))}>Edit</button>
-        <button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteHelper(h))}>✕</button></td></tr>`;
-  });
-  const ms = S.helpers.map(h => helperMonth(h, ym));
-  if (S.helpers.length) rows.push(`<tr class="total"><td>Total</td><td class="num">${money(sum(ms, m => m.salary))}</td><td class="num">${money(sum(ms, m => m.bonus))}</td><td class="num">${money(sum(ms, m => m.salary + m.bonus))}</td><td class="num">${money(sum(ms, m => m.paid))}</td><td class="num">${money(sum(ms, m => m.due))}</td><td></td></tr>`);
+        <button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteHelper(h))}>✕</button></td>`;
+  const who = h => `<td><b>${esc(h.name)}</b><br><small class="muted">${esc(h.phone || '')} ${h.from ? '· since ' + fmtDate(h.from) : ''}${h.till ? ' · left ' + fmtDate(h.till) : ''}</small></td>`;
+  let sheet, tx;
 
-  const tx = S.helperTx.filter(t => t.type === 'bonus' ? t.date.startsWith(ym) : (t.month || t.date.slice(0, 7)) === ym).sort(byDateDesc);
-  const txRows = tx.map(t => `<tr><td>${fmtDate(t.date)}</td><td>${esc(nameOf(S.helpers, t.helperId))}</td>
+  if (P.mode === 'month') {
+    // a month: monthly salary, what was paid against it and what is still due
+    const ym = UI.helperMonth = P.month;
+    const rows = S.helpers.map(h => {
+      const m = helperMonth(h, ym);
+      return `<tr>${who(h).replace('</b>', helperActiveInMonth(h, ym) ? '</b>' : '</b> <span class="pill">not working this month</span>')}
+        <td class="num">${money(m.salary)}</td><td class="num">${money(m.bonus)}</td><td class="num">${money(m.salary + m.bonus)}</td>
+        <td class="num">${money(m.paid)}</td><td class="num"><b class="${m.due > 0 ? 'neg' : ''}">${money(m.due)}</b></td>${actions(h)}</tr>`;
+    });
+    const ms = S.helpers.map(h => helperMonth(h, ym));
+    if (S.helpers.length) rows.push(`<tr class="total"><td>Total</td><td class="num">${money(sum(ms, m => m.salary))}</td><td class="num">${money(sum(ms, m => m.bonus))}</td><td class="num">${money(sum(ms, m => m.salary + m.bonus))}</td><td class="num">${money(sum(ms, m => m.paid))}</td><td class="num">${money(sum(ms, m => m.due))}</td><td></td></tr>`);
+    sheet = `<div class="card"><h2>Salary sheet · ${monthName(ym)}</h2>
+      <p class="hint">Bonus is paid daily and added to the day's expenses. Salary and advances are counted against the month you choose when paying. "Due" = monthly salary − paid.</p>
+      ${table(['Helper', { t: 'Monthly salary', cls: 'num' }, { t: 'Bonuses', cls: 'num' }, { t: 'Total earned', cls: 'num' }, { t: 'Salary paid', cls: 'num' }, { t: 'Salary due', cls: 'num' }, ''], rows, 'No helpers yet')}</div>`;
+    tx = S.helperTx.filter(t => t.type === 'bonus' ? t.date.startsWith(ym) : (t.month || t.date.slice(0, 7)) === ym);
+  } else {
+    // a week or any dates: what each helper was given in those days
+    UI.helperMonth = r.to.slice(0, 7) > thisMonth() ? thisMonth() : r.to.slice(0, 7);
+    const inR = t => inPeriod(r, t.date);
+    const got = h => {
+      const t = S.helperTx.filter(x => x.helperId === h.id && inR(x));
+      const k = type => sum(t.filter(x => x.type === type), x => x.amount);
+      return { bonus: k('bonus'), salary: k('salary'), advance: k('advance') };
+    };
+    const gs = S.helpers.map(got);
+    const rows = S.helpers.map((h, i) => `<tr>${who(h)}<td class="num">${money(gs[i].bonus)}</td><td class="num">${money(gs[i].salary)}</td>
+      <td class="num">${money(gs[i].advance)}</td><td class="num"><b>${money(gs[i].bonus + gs[i].salary + gs[i].advance)}</b></td>${actions(h)}</tr>`);
+    if (S.helpers.length) rows.push(`<tr class="total"><td>Total</td><td class="num">${money(sum(gs, g => g.bonus))}</td><td class="num">${money(sum(gs, g => g.salary))}</td><td class="num">${money(sum(gs, g => g.advance))}</td><td class="num">${money(sum(gs, g => g.bonus + g.salary + g.advance))}</td><td></td></tr>`);
+    sheet = `<div class="card"><h2>Paid to helpers · ${esc(r.title)}</h2>
+      <p class="hint">Everything given to each helper in these days. Choose <b>Monthly</b> to see the salary still due for a month.</p>
+      ${table(['Helper', { t: 'Bonuses', cls: 'num' }, { t: 'Salary', cls: 'num' }, { t: 'Advances', cls: 'num' }, { t: 'Total paid', cls: 'num' }, ''], rows, 'No helpers yet')}</div>`;
+    tx = S.helperTx.filter(inR);
+  }
+
+  const txRows = tx.sort(byDateDesc).map(t => `<tr><td>${fmtDate(t.date)}</td><td>${esc(nameOf(S.helpers, t.helperId))}</td>
     <td><span class="pill ${t.type === 'bonus' ? 'accent' : t.type === 'advance' ? 'warn' : 'good'}">${t.type}</span> ${esc(t.note)}</td>
     <td class="num">${money(t.amount)}</td><td class="num"><button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.helperTx = S.helperTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
-
-  return `<div class="card"><h2>Salary sheet · ${monthName(ym)}</h2>
-    <p class="hint">Bonus is paid daily and added to the day's expenses. Salary and advances are counted against the month you choose when paying. "Due" = monthly salary − paid.</p>
-    ${table(['Helper', { t: 'Monthly salary', cls: 'num' }, { t: 'Bonuses', cls: 'num' }, { t: 'Total earned', cls: 'num' }, { t: 'Salary paid', cls: 'num' }, { t: 'Salary due', cls: 'num' }, ''], rows, 'No helpers yet')}</div>
-    <div class="card"><h2>Payments &amp; bonuses · ${monthName(ym)}</h2>
-    ${table(['Date', 'Helper', 'Type', { t: 'Amount', cls: 'num' }, ''], txRows, 'No entries this month')}</div>`;
+  return `${periodPicker(P)}${sheet}
+    <div class="card"><h2>Payments &amp; bonuses · ${esc(r.title)}</h2>
+    ${table(['Date', 'Helper', 'Type', { t: 'Amount', cls: 'num' }, ''], txRows, 'No entries in this period')}</div>`;
 }
 
 function deleteHelper(h) {
@@ -1990,8 +2069,12 @@ function ownerTxModal(type, ownerId, preset = {}) {
 function pageOwners() {
   setTools(`<button ${act(() => ownerModal())}>+ Add owner</button>`);
   const totalShare = sum(S.owners, o => o.share);
-  const ym = UI.ownerMonth;
+  const P = UI.ownerPeriod, r = periodRange(P);
+  const ym = UI.ownerMonth = P.mode === 'month' ? P.month : (r.to.slice(0, 7) > thisMonth() ? thisMonth() : r.to.slice(0, 7));
   const sh = ownerShares(ym);
+  // the chosen days, up to today (later days have nothing yet)
+  const upto = r.to > today() ? today() : r.to;
+  const pf = P.mode === 'month' ? sh.f : figures(r.from, upto < r.from ? r.from : upto);
 
   const ownerRows = S.owners.map(o => `<tr><td><b>${esc(o.name)}</b></td><td class="num">${num(o.share)}%</td>
     <td class="num"><button class="link" ${act(() => ownerModal(o))}>Edit</button><button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteOwner(o))}>✕</button></td></tr>`);
@@ -2020,12 +2103,19 @@ function pageOwners() {
     <td class="num">${x.ref ? `<button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this repayment', () => { S.ownerTx = S.ownerTx.filter(t => t !== x.ref); }))}>✕</button>` : ''}</td></tr>`);
 
   // drawings & share
-  const shareRows = sh.rows.map(r => `<tr><td><b>${esc(r.o.name)}</b> <span class="muted">(${num(r.o.share)}%)</span></td>
-    <td class="num">${money(r.drawn)}</td><td class="num">${money(r.share)}</td><td class="num"><b>${money(r.total)}</b></td>
-    <td class="num">${money(r.sharePaid)}</td><td class="num"><b class="${r.shareDue > 0 ? 'neg' : ''}">${money(r.shareDue)}</b></td>
-    <td class="num"><button class="sm" ${act(() => ownerTxModal('share', r.o.id, { amount: r.shareDue > 0 ? round2(r.shareDue) : '', month: ym }))}>Pay share</button></td></tr>`);
+  const shareRows = P.mode === 'month'
+    ? sh.rows.map(x => `<tr><td><b>${esc(x.o.name)}</b> <span class="muted">(${num(x.o.share)}%)</span></td>
+      <td class="num">${money(x.drawn)}</td><td class="num">${money(x.share)}</td><td class="num"><b>${money(x.total)}</b></td>
+      <td class="num">${money(x.sharePaid)}</td><td class="num"><b class="${x.shareDue > 0 ? 'neg' : ''}">${money(x.shareDue)}</b></td>
+      <td class="num"><button class="sm" ${act(() => ownerTxModal('share', x.o.id, { amount: x.shareDue > 0 ? round2(x.shareDue) : '', month: ym }))}>Pay share</button></td></tr>`)
+    : S.owners.map(o => {
+      const taken = sum(pf.withdrawals.filter(t => t.ownerId === o.id), t => t.amount);
+      const share = sum(S.ownerTx.filter(t => t.type === 'share' && t.ownerId === o.id && inPeriod(r, t.date)), t => t.amount);
+      return `<tr><td><b>${esc(o.name)}</b> <span class="muted">(${num(o.share)}%)</span></td>
+        <td class="num">${money(taken)}</td><td class="num">${money(share)}</td><td class="num"><b>${money(taken + share)}</b></td></tr>`;
+    });
 
-  const txList = S.ownerTx.filter(t => t.type !== 'reimburse' && (t.type === 'share' ? t.month === ym : t.date.startsWith(ym))).sort(byDateDesc);
+  const txList = S.ownerTx.filter(t => t.type !== 'reimburse' && (P.mode === 'month' ? (t.type === 'share' ? t.month === ym : t.date.startsWith(ym)) : inPeriod(r, t.date))).sort(byDateDesc);
   const txRows = txList.map(t => `<tr><td>${fmtDate(t.date)}</td><td>${esc(nameOf(S.owners, t.ownerId))}</td>
     <td>${t.type === 'withdraw' ? '<span class="pill accent">Daily withdrawal</span>' : '<span class="pill good">Month-end share</span>'} ${esc(t.note)}</td>
     <td class="num">${money(t.amount)}</td><td class="num"><button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.ownerTx = S.ownerTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
@@ -2038,18 +2128,24 @@ function pageOwners() {
       <p class="hint">Any expense entered with "Paid from: owner's own pocket" shows here. Record a repayment when the business pays them back.</p>
       <div class="stats" style="margin:0">${pocketCards || '<div class="empty">No owners yet</div>'}</div></div>
   </div>
-  <div class="card"><h2>Drawings &amp; month-end profit share<span class="spacer"></span>${monthPicker(ym, m => { UI.ownerMonth = m; render(); })}</h2>
+  ${periodPicker(P)}
+  <div class="card"><h2>${P.mode === 'month' ? 'Drawings &amp; month-end profit share' : 'Drawings'} · ${esc(r.title)}</h2>
     <div class="stats">
-      ${stat('Net profit of the month', money(sh.f.net), sh.f.net >= 0 ? 'good' : 'bad')}
-      ${stat('Taken daily by owners', money(sh.f.withdrawn))}
-      ${stat('Profit left at month end', money(sh.remaining), sh.remaining >= 0 ? 'accent' : 'bad', 'Shared as per owner %')}
+      ${stat(P.mode === 'month' ? 'Net profit of the month' : 'Net profit', money(pf.net), pf.net >= 0 ? 'good' : 'bad')}
+      ${stat('Taken daily by owners', money(pf.withdrawn))}
+      ${pf.toFund ? stat('Put in emergency fund', money(pf.toFund), '', '<a href="#fund">See the fund</a>') : ''}
+      ${P.mode === 'month' ? stat('Profit left at month end', money(sh.remaining), sh.remaining >= 0 ? 'accent' : 'bad', 'Shared as per owner %')
+        : stat('Left in the business', money(pf.left), pf.left >= 0 ? 'accent' : 'bad', 'after owners and the fund')}
     </div>
-    ${sh.remaining < 0 ? notice('overdrawn-' + ym, 'bad', `Owners have taken more than the month's net profit by ${money(-sh.remaining)}. Their share shows as negative (to be adjusted).`) : ''}
-    ${thisMonth() === ym ? `<p class="hint">This month is still running – the share will change until the month ends.</p>` : ''}
+    ${P.mode === 'month' && sh.remaining < 0 ? notice('overdrawn-' + ym, 'bad', `Owners have taken more than the month's net profit by ${money(-sh.remaining)}. Their share shows as negative (to be adjusted).`) : ''}
+    ${P.mode === 'month' && thisMonth() === ym ? `<p class="hint">This month is still running – the share will change until the month ends.</p>` : ''}
+    ${P.mode !== 'month' ? `<p class="hint">The month-end profit share is worked out per month – choose <b>Monthly</b> to see and pay it.</p>` : ''}
     ${S.owners.length ? `<div class="row no-print" style="margin-bottom:12px"><button class="ghost" ${act(() => ownerTxModal('withdraw', S.owners[0].id))}>+ Record amount taken</button></div>` : ''}
-    ${table(['Owner', { t: 'Taken daily', cls: 'num' }, { t: 'Month-end share', cls: 'num' }, { t: 'Total for owner', cls: 'num' }, { t: 'Share paid', cls: 'num' }, { t: 'Share to pay', cls: 'num' }, ''], shareRows, 'No owners yet')}
-    <h2 style="margin-top:18px">Entries · ${monthName(ym)}</h2>
-    ${table(['Date', 'Owner', 'Type', { t: 'Amount', cls: 'num' }, ''], txRows, 'No withdrawals this month')}</div>
+    ${P.mode === 'month'
+      ? table(['Owner', { t: 'Taken daily', cls: 'num' }, { t: 'Month-end share', cls: 'num' }, { t: 'Total for owner', cls: 'num' }, { t: 'Share paid', cls: 'num' }, { t: 'Share to pay', cls: 'num' }, ''], shareRows, 'No owners yet')
+      : table(['Owner', { t: 'Taken daily', cls: 'num' }, { t: 'Share paid', cls: 'num' }, { t: 'Total taken', cls: 'num' }], shareRows, 'No owners yet')}
+    <h2 style="margin-top:18px">Entries · ${esc(r.title)}</h2>
+    ${table(['Date', 'Owner', 'Type', { t: 'Amount', cls: 'num' }, ''], txRows, 'No withdrawals in this period')}</div>
   <div class="card"><h2>Pocket expenses &amp; repayments (latest 60)</h2>
     ${table(['Date', 'Owner', 'Details', { t: 'Amount', cls: 'num' }, ''], pocketRows, 'No pocket expenses yet')}</div>`;
 }
@@ -2058,6 +2154,50 @@ function deleteOwner(o) {
   const used = S.ownerTx.some(t => t.ownerId === o.id) || S.expenses.some(e => e.paidBy === o.id) || S.vendorPayments.some(p => p.paidBy === o.id);
   if (used) { alert(`${o.name} has entries recorded and cannot be deleted. You can set their share to 0% instead.`); return; }
   confirmDel('owner ' + o.name, () => { S.owners = S.owners.filter(x => x !== o); });
+}
+
+/* ================================================================
+   EMERGENCY FUND – the canteen's own savings account
+   ================================================================ */
+
+function fundTxModal(type, t) {
+  formModal({
+    title: t ? 'Edit fund entry' : type === 'in' ? 'Put money in the emergency fund' : 'Take money out of the emergency fund',
+    fields: [
+      { name: 'date', label: 'Date', type: 'date', value: t ? t.date : today(), required: true },
+      { name: 'amount', label: 'Amount', type: 'money', value: t ? t.amount : '', required: true },
+      { name: 'note', label: type === 'in' ? 'Note' : 'What it was used for', value: t ? t.note : '', cls: 'wide' }
+    ],
+    onSave: async d => {
+      if (!d.amount) return false;
+      delete d.amountCalc;
+      if (t) Object.assign(t, d); else S.fundTx.push({ id: uid(), type, ...d });
+      await save();
+    }
+  });
+}
+
+function pageFund() {
+  const P = UI.fundPeriod, r = periodRange(P);
+  setTools(`<button ${act(() => fundTxModal('in'))}>+ Put money in</button><button class="ghost" ${act(() => fundTxModal('out'))}>− Take money out</button>`);
+  const all = S.fundTx;
+  const balance = sum(all.filter(t => t.type === 'in'), t => t.amount) - sum(all.filter(t => t.type === 'out'), t => t.amount);
+  const list = all.filter(t => inPeriod(r, t.date)).sort(byDateDesc);
+  const putIn = sum(list.filter(t => t.type === 'in'), t => t.amount), takenOut = sum(list.filter(t => t.type === 'out'), t => t.amount);
+  const rows = list.map(t => `<tr><td>${fmtDate(t.date)}</td>
+    <td>${t.type === 'in' ? '<span class="pill good">Put in</span>' : '<span class="pill warn">Taken out</span>'} ${esc(t.note)}</td>
+    <td class="num">${t.type === 'in' ? money(t.amount) : ''}</td><td class="num">${t.type === 'out' ? money(t.amount) : ''}</td>
+    <td class="num" style="white-space:nowrap"><button class="link" ${act(() => fundTxModal(t.type, t))}>Edit</button>
+      <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this fund entry', () => { S.fundTx = S.fundTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
+  return `${periodPicker(P, { all: true })}
+    <div class="stats">
+      ${stat('Money in the fund now', money(balance), balance >= 0 ? 'accent' : 'bad', 'everything put in − taken out')}
+      ${stat('Put in · ' + r.title, money(putIn))}
+      ${stat('Taken out · ' + r.title, money(takenOut))}
+    </div>
+    <div class="card"><h2>Emergency fund · ${esc(r.title)}</h2>
+      <p class="hint">The canteen's own savings, kept apart from the owners. Money put in comes out of the profit left to share, but it is not an owner's drawing. Add the daily amount on <a href="#daily">Daily Entry</a> under the owners.</p>
+      ${table(['Date', 'Details', { t: 'Put in', cls: 'num' }, { t: 'Taken out', cls: 'num' }, ''], rows, 'Nothing in this period')}</div>`;
 }
 
 /* ================================================================
@@ -2447,7 +2587,7 @@ function pageReports() {
   const groupWord = { day: 'Daily', week: 'Weekly', month: 'Monthly' }[group];
 
   const plRows = [
-    ['Cash sales', f.cash], ['Online sales', f.online], ['Credit sales (udhaar)', f.credit]
+    ['Cash sales', f.cash], ['Online sales', f.online], ['Udhaar collected', f.creditRecv]
   ].map(([l, v]) => `<tr><td>${l}</td><td class="num">${money(v)}</td></tr>`);
   plRows.push(`<tr class="total"><td>Total business</td><td class="num">${money(f.business)}</td></tr>`);
   for (const [c, a] of Object.entries(f.byCat).sort((a, b) => b[1] - a[1])) plRows.push(`<tr><td>− ${esc(c)}</td><td class="num">${money(a)}</td></tr>`);
@@ -2455,12 +2595,14 @@ function pageReports() {
   plRows.push(`<tr><td>− Helper bonuses</td><td class="num">${money(f.bonus)}</td></tr>`);
   plRows.push(`<tr class="total"><td>Net profit</td><td class="num ${signCls(f.net)}">${money(f.net)}</td></tr>`);
   plRows.push(`<tr><td>− Taken daily by owners</td><td class="num">${money(f.withdrawn)}</td></tr>`);
+  if (f.toFund) plRows.push(`<tr><td>− Put in emergency fund</td><td class="num">${money(f.toFund)}</td></tr>`);
   if (sh) {
     plRows.push(`<tr class="total"><td>Left for month-end share</td><td class="num ${signCls(sh.remaining)}">${money(sh.remaining)}</td></tr>`);
     for (const r of sh.rows) plRows.push(`<tr><td>&nbsp;&nbsp;${esc(r.o.name)} (${num(r.o.share)}%)</td><td class="num">${money(r.share)}</td></tr>`);
   } else {
-    plRows.push(`<tr class="total"><td>Left in business</td><td class="num ${signCls(f.net - f.withdrawn)}">${money(f.net - f.withdrawn)}</td></tr>`);
+    plRows.push(`<tr class="total"><td>Left in business</td><td class="num ${signCls(f.left)}">${money(f.left)}</td></tr>`);
   }
+  if (f.credit) plRows.push(`<tr><td class="muted">Udhaar given in this period (not counted until paid back)</td><td class="num muted">${money(f.credit)}</td></tr>`);
 
   // clicking a row opens that day, or zooms into that week / month
   const openPoint = p => {
@@ -2469,7 +2611,7 @@ function pageReports() {
     render();
   };
   const dayRows = pts.filter(p => p.f.business || p.f.expenses || p.f.bonus).map(p => `<tr class="clickable" ${act(() => openPoint(p))}>
-    <td style="white-space:nowrap">${group === 'day' ? new Date(p.date + 'T00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', weekday: 'short' }) : esc(p.label)}</td><td class="num">${money(p.f.cash)}</td><td class="num">${money(p.f.online)}</td><td class="num">${money(p.f.credit)}</td>
+    <td style="white-space:nowrap">${group === 'day' ? new Date(p.date + 'T00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', weekday: 'short' }) : esc(p.label)}</td><td class="num">${money(p.f.cash)}</td><td class="num">${money(p.f.online)}</td><td class="num">${money(p.f.creditRecv)}</td>
     <td class="num">${money(p.f.business)}</td><td class="num">${money(p.f.expenses + p.f.bonus + p.f.salary)}</td>
     <td class="num"><b class="${signCls(p.f.net)}">${money(p.f.net)}</b></td><td class="num">${money(p.f.withdrawn)}</td></tr>`);
 
@@ -2507,7 +2649,7 @@ function pageReports() {
     <div class="grid g3" style="grid-template-columns:1fr 2fr">
       <div class="card"><h2>Profit &amp; loss · ${esc(rg.title)}</h2>${table(['', { t: 'Amount', cls: 'num' }], plRows)}</div>
       <div class="card"><h2>${group === 'day' ? 'Day by day' : group === 'week' ? 'Week by week' : 'Month by month'}</h2>
-        ${table([group === 'day' ? 'Date' : group === 'week' ? 'Week' : 'Month', { t: 'Cash', cls: 'num' }, { t: 'Online', cls: 'num' }, { t: 'Credit', cls: 'num' }, { t: 'Business', cls: 'num' }, { t: 'Costs', cls: 'num' }, { t: 'Net', cls: 'num' }, { t: 'Owners took', cls: 'num' }], dayRows, 'No entries in this period')}</div>
+        ${table([group === 'day' ? 'Date' : group === 'week' ? 'Week' : 'Month', { t: 'Cash', cls: 'num' }, { t: 'Online', cls: 'num' }, { t: 'Udhaar collected', cls: 'num' }, { t: 'Business', cls: 'num' }, { t: 'Costs', cls: 'num' }, { t: 'Net', cls: 'num' }, { t: 'Owners took', cls: 'num' }], dayRows, 'No entries in this period')}</div>
     </div>
     <div class="card"><h2>Year ${year}<span class="spacer"></span>
       <select style="width:110px" class="no-print" aria-label="Year" ${onChange(el => { UI.reportYear = el.value; render(); })}>${years.map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select></h2>

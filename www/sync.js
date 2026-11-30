@@ -19,7 +19,7 @@
 const cloud = (() => {
   const CFG_KEY = 'ndp-cloud';
   const LIST_KINDS = ['owners', 'helpers', 'vendors', 'customers', 'items', 'itemSales', 'expenses',
-    'vendorPayments', 'helperTx', 'ownerTx', 'creditTx', 'files'];
+    'vendorPayments', 'helperTx', 'ownerTx', 'creditTx', 'fundTx', 'files'];
   const LOCAL_SETTINGS = ['theme', 'lastBackup', 'hideHints']; // each device keeps its own
   const PAGE = 1000, BATCH = 400;
 
