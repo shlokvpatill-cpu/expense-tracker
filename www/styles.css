@@ -600,3 +600,8 @@ button:not(:disabled):active, .btn:active { transform: translateY(1px); }
   .card { border: none; padding: 0 0 10px; }
   body { background: #fff; }
 }
+
+/* a sum typed in an amount box ("400+150+700") shows its total at the right edge of the box */
+.field { position: relative; }
+.calc-hint { position: absolute; right: 10px; bottom: 10px; font-size: 12px; font-weight: 600; color: var(--good); pointer-events: none; background: var(--input-bg); padding-left: 4px; }
+.calc-hint:empty { display: none; }

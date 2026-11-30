@@ -2,6 +2,13 @@
 
 What changed in each version of the Expense Tracker. Newest first.
 
+## 1.7.1 – 30 Nov 2026
+- **Amounts can be typed as a sum:** type 400+150+700 in any amount box and it saves ₹1,250, showing "= ₹1,250" as you type. Multiplying works too (20x45).
+- **A sum in the description fills the amount:** "Chicken 400+150+700" in Add expenses fills in ₹1,250 by itself.
+- The expense lists keep how the amount was added up, shown in small text under it.
+- On phones, amount boxes open the keypad with a + key.
+- **iPhone app:** the project for a real iPhone app is in the repo; build it on a Mac with `npm run ios` (see IOS-SETUP.md).
+
 ## 1.7.0 – 29 Nov 2026
 **iPhone version**
 - **Use it on an iPhone:** open https://shlokvpatill-cpu.github.io/expense-tracker/ in Safari, tap Share → **Add to Home Screen**, and it opens like an app, full screen with its own icon. It works without internet and syncs with the PC and Android phone through cloud sync.

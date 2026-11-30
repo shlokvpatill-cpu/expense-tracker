@@ -273,6 +273,37 @@ test('usual items: one tap, quantity in brackets fills the amount, odd rates are
   await expect(row.locator('.bulk-note')).toContainText('usually');
 });
 
+test('an amount can be typed as a sum (400+150+700), in the amount box or in the description', async ({ page }) => {
+  await openPage(page, 'expenses');
+  await page.getByRole('button', { name: '+ Add expense' }).click();
+  const modal = page.getByRole('dialog', { name: 'Add expenses' });
+  const rows = modal.locator('.bulk-row');
+
+  // a sum in the amount box: the row shows the total, the sheet total adds it up
+  await rows.nth(0).locator('[data-f=desc]').fill('Chicken');
+  await rows.nth(0).locator('[data-f=amount]').fill('400+150+700');
+  await expect(rows.nth(0).locator('.bulk-note')).toContainText('400 + 150 + 700 = ₹1,250');
+
+  // a sum in the description fills the amount by itself
+  await rows.nth(1).locator('[data-f=desc]').fill('Mutton 1200+800');
+  await expect(rows.nth(1).locator('[data-f=amount]')).toHaveValue('2000');
+  await expect(modal.locator('#bulkTotal')).toContainText('₹3,250');
+
+  await modal.getByRole('button', { name: 'Save all' }).click();
+  await expect(modal).toBeHidden();
+  await expect(tile(page, 'Total expenses')).toHaveText('₹3,250');
+  // the list keeps how the amount was added up
+  await expect(page.locator('#view table').getByText('400 + 150 + 700')).toBeVisible();
+
+  // other amount boxes take sums too, and a half-typed sum can't be saved
+  await openPage(page, 'daily');
+  const cash = page.locator('form[data-form=sales] [name=cash]');
+  await cash.fill('5000+2500+');
+  expect(await cash.evaluate(el => el.validity.valid)).toBe(false);
+  await cash.fill('5000+2500');
+  await expect(cash.locator('xpath=following-sibling::small[1]')).toHaveText('= ₹7,500');
+});
+
 test('shortcut hints can be hidden', async ({ page, isMobile }) => {
   test.skip(isMobile, 'the phone app shows no shortcut hints');
   await openPage(page, 'dashboard');

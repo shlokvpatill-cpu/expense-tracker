@@ -193,6 +193,28 @@ const num = v => +v || 0;
 const sum = (arr, f) => arr.reduce((a, x) => a + num(f(x)), 0);
 const round2 = n => Math.round(n * 100) / 100;
 
+/* An amount box also takes a sum: "400+150+700" → 1250, "20x45" → 900, "1,250" → 1250.
+   NaN when it is neither a number nor a simple sum. */
+function calcAmount(v) {
+  const s = String(v == null ? '' : v).replace(/[₹,\s]/g, '').replace(/[x×X*]/g, '*');
+  if (!s) return 0;
+  if (!/^\d*\.?\d+([+\-*]\d*\.?\d+)*$/.test(s)) return NaN;
+  let total = 0;
+  for (const term of s.match(/[+-]?[^+-]+/g)) {
+    const product = term.replace(/^[+-]/, '').split('*').reduce((a, x) => a * +x, 1);
+    total += term[0] === '-' ? -product : product;
+  }
+  return round2(total);
+}
+// "400+150+700" (worth keeping, to see later how the amount was made up) rather than a plain number
+const isSum = v => /\d\s*[+\-x×X*]\s*\d/.test(String(v || ''));
+const prettySum = v => String(v).replace(/\s+/g, '').replace(/[x×X*]/g, ' × ').replace(/\+/g, ' + ').replace(/-/g, ' − ');
+// a sum written in a description: "Chicken 400+150+700"
+function sumIn(desc) {
+  const m = String(desc || '').match(/\d+(?:\.\d+)?(?:\s*\+\s*\d+(?:\.\d+)?)+/);
+  return m ? { expr: m[0].replace(/\s+/g, ''), total: calcAmount(m[0]) } : null;
+}
+
 function money(n) {
   n = round2(num(n));
   // paise only matter on small amounts; big totals read better in whole rupees
@@ -397,7 +419,8 @@ function fieldHTML(f) {
          <label class="btn ghost file-pick">🖼️ Choose files<input type="file" name="${f.name}" multiple accept="image/*,application/pdf" hidden></label></div>`
       : `<input type="file" name="${f.name}" id="${id}" multiple accept="image/*,application/pdf">`;
   } else if (f.type === 'money') {
-    input = `<input type="number" name="${f.name}" value="${esc(v)}" step="any" min="0" inputmode="decimal" placeholder="${esc(f.placeholder || '0')}" ${f.enterNext ? 'data-enter-next' : ''} ${req}>`;
+    // a text box, so sums like 400+150+700 can be typed; the phone keypad (inputmode tel) has a + key
+    input = `<input type="text" data-money name="${f.name}" value="${esc(v)}" inputmode="tel" autocomplete="off" placeholder="${esc(f.placeholder || '0')}" ${f.enterNext ? 'data-enter-next' : ''} ${req}><small class="calc-hint" aria-live="polite"></small>`;
   } else {
     const t = f.type || 'text';
     input = `<input type="${t}" name="${f.name}" value="${esc(v)}" placeholder="${esc(f.placeholder || '')}" ${t === 'number' ? 'step="any" inputmode="decimal"' : ''} ${t === 'tel' ? 'inputmode="tel" autocomplete="tel"' : ''} ${t === 'text' ? 'autocomplete="off"' : ''} ${req}>`;
@@ -407,6 +430,15 @@ function fieldHTML(f) {
   return `<div class="field ${f.cls || ''}"><label${forAttr}>${esc(f.label)}${f.required ? ' *' : ''}</label>${input}</div>`;
 }
 
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (!el.matches || !el.matches('[data-money]')) return;
+  const n = calcAmount(el.value);
+  el.setCustomValidity(isNaN(n) ? 'Type an amount, or a sum like 400+150+700' : '');
+  const hint = el.parentElement && el.parentElement.querySelector('.calc-hint');
+  if (hint) hint.textContent = isSum(el.value) && !isNaN(n) ? '= ' + money(n) : '';
+});
+
 function readForm(form, fields) {
   const o = {};
   for (const f of fields) {
@@ -414,7 +446,13 @@ function readForm(form, fields) {
     if (!el) continue;
     if (f.type === 'checkbox') o[f.name] = el.checked;
     else if (f.type === 'file') o[f.name] = (el.files ? [el] : [...el]).flatMap(x => [...x.files]); // phone has a camera box too
-    else if (f.type === 'money' || f.type === 'number') o[f.name] = f.raw ? el.value.trim() : num(el.value);
+    else if (f.type === 'money') {
+      const t = el.value.trim(), n = calcAmount(t);
+      o[f.name] = f.raw ? (t === '' ? '' : String(isNaN(n) ? 0 : n)) : (isNaN(n) ? 0 : n);
+      // keep how an expense amount was added up ("400+150+700"); cleared when it is a plain number again
+      if (f.name === 'amount') o.amountCalc = isSum(t) && !isNaN(n) ? t.replace(/\s+/g, '') : undefined;
+    }
+    else if (f.type === 'number') o[f.name] = num(el.value);
     else o[f.name] = el.value.trim();
   }
   return o;
@@ -478,7 +516,7 @@ document.addEventListener('change', e => {
 // clicking into an amount selects it, so typing replaces the old number
 document.addEventListener('focusin', e => {
   const el = e.target;
-  if (el.tagName === 'INPUT' && el.type === 'number') setTimeout(() => { try { el.select(); } catch (err) { /* not selectable */ } });
+  if (el.tagName === 'INPUT' && (el.type === 'number' || el.hasAttribute('data-money'))) setTimeout(() => { try { el.select(); } catch (err) { /* not selectable */ } });
 });
 
 // move the cursor to another part of the page (the next section of Daily Entry)
@@ -1144,7 +1182,7 @@ function pageDaily() {
   const expRows = exps.map(e => `<tr>
     <td>${esc(e.category)}${e.vendorId ? `<br><span class="pill accent">${esc(nameOf(S.vendors, e.vendorId))}</span>` : ''}</td>
     <td>${esc(e.desc)}${fileChips(e.files)}</td><td>${esc(paidByLabel(e.paidBy))}</td>
-    <td class="num">${money(e.amount)}</td>
+    <td class="num">${money(e.amount)}${e.amountCalc ? `<br><small class="muted" title="How the amount was added up">${esc(prettySum(e.amountCalc))}</small>` : ''}</td>
     <td class="num"><button class="link" ${act(() => expenseModal(e))}>Edit</button><button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteExpense(e))}>✕</button></td></tr>`);
   if (exps.length) expRows.push(`<tr class="total"><td colspan="3">Total</td><td class="num">${money(f.expenses)}</td><td></td></tr>`);
 
@@ -1387,9 +1425,9 @@ function bulkExpenseModal(preset = {}) {
     return `<div class="bulk-row ${cat === LICENSE ? 'license' : ''}">
       <select data-f="category" title="Category">${opts(catOptions(), cat)}</select>
       <input data-f="desc" aria-label="Description" list="descList" placeholder="Description (e.g. 20 L milk)" value="${esc(r.desc || '')}" autocomplete="off">
-      <input data-f="amount" aria-label="Amount" type="number" min="0" step="any" inputmode="decimal" placeholder="₹ Amount" value="${esc(r.amount || '')}">
+      <input data-f="amount" data-money aria-label="Amount" type="text" inputmode="tel" autocomplete="off" placeholder="₹ Amount" title="An amount, or a sum like 400+150+700" value="${esc(r.amountCalc || r.amount || '')}">
       <select data-f="vendorId" title="Vendor">${opts(vendorOptions('— No vendor —'), vendor)}</select>
-      <input data-f="paidNow" aria-label="Paid now" type="number" min="0" step="any" inputmode="decimal" placeholder="${narrow.matches ? 'Paid now: full' : 'Full'}" title="Paid to vendor now – blank = full amount, 0 = on credit" ${vendor ? '' : 'disabled'}>
+      <input data-f="paidNow" data-money aria-label="Paid now" type="text" inputmode="tel" autocomplete="off" placeholder="${narrow.matches ? 'Paid now: full' : 'Full'}" title="Paid to vendor now – blank = full amount, 0 = on credit" ${vendor ? '' : 'disabled'}>
       <select data-f="paidBy" title="Paid from">${opts(paidByOptions().map(o => ({ value: o.value, label: o.value === 'business' ? 'Business money' : o.label })), r.paidBy || preset.paidBy || 'business')}</select>
       <label class="file-btn" title="Attach bill photo / PDF" data-icon="📎">📎<input data-f="files" type="file" multiple accept="image/*,application/pdf" hidden></label>
       ${isApp ? '<label class="file-btn" title="Take a photo of the bill" data-icon="📷">📷<input data-f="files" type="file" accept="image/*" capture="environment" hidden></label>' : ''}
@@ -1432,12 +1470,13 @@ function bulkExpenseModal(preset = {}) {
     let bad = false;
     for (const row of rows) {
       const g = f => row.querySelector(`[data-f="${f}"]`);
-      const amount = num(g('amount').value), desc = g('desc').value.trim();
+      const amtText = g('amount').value.trim(), amount = calcAmount(amtText), desc = g('desc').value.trim();
+      const paidText = g('paidNow').value.trim(), paidNow = paidText === '' ? '' : String(calcAmount(paidText) || 0);
       const files = rowFiles(row);
       row.classList.remove('err');
       if (!amount && !desc && !files.length) continue;
       if (!amount) { row.classList.add('err'); bad = true; continue; }
-      filled.push({ d: { date, category: g('category').value, desc, amount, vendorId: g('vendorId').value, paidBy: g('paidBy').value, validTill: g('category').value === LICENSE ? g('validTill').value : '', note: '' }, files, paidNow: g('paidNow').value.trim() });
+      filled.push({ d: { date, category: g('category').value, desc, amount, ...(isSum(amtText) ? { amountCalc: amtText.replace(/\s+/g, '') } : {}), vendorId: g('vendorId').value, paidBy: g('paidBy').value, validTill: g('category').value === LICENSE ? g('validTill').value : '', note: '' }, files, paidNow });
     }
     if (bad) { alert('Enter the amount for the rows marked in red (or clear them).'); return; }
     if (!filled.length) { alert('Type at least one expense.'); return; }
@@ -1486,7 +1525,7 @@ function bulkExpenseModal(preset = {}) {
   };
   const isEmpty = row => !field(row, 'amount').value && !field(row, 'desc').value.trim() && !rowFiles(row).length;
   const updateTotal = () => {
-    const t = sum([...rowsEl.children], r => field(r, 'amount').value);
+    const t = sum([...rowsEl.children], r => calcAmount(field(r, 'amount').value) || 0);
     document.getElementById('bulkTotal').textContent = 'Total ' + money(t);
   };
   const onVendor = row => {
@@ -1504,13 +1543,25 @@ function bulkExpenseModal(preset = {}) {
   // amount = quantity × the usual rate; a short note when a typed amount is well off the usual rate
   const note = (row, text, warn) => { const n = row.querySelector('[data-note]'); n.textContent = text || ''; n.classList.toggle('warn', !!warn); };
   const rateCheck = row => {
-    const desc = field(row, 'desc').value, a = num(field(row, 'amount').value), q = qtyIn(desc), u = q && usualRate(descKey(desc), q.qty);
+    const desc = field(row, 'desc').value, a = calcAmount(field(row, 'amount').value) || 0, q = qtyIn(desc), u = q && usualRate(descKey(desc), q.qty);
     if (!q || !u || !a) { note(row, ''); return; }
     const r = a / q.qty, diff = (r - u.rate) / u.rate;
     note(row, Math.abs(diff) >= 0.15 ? `${perUnit(r, u.unit)} – usually ${perUnit(u.rate, u.unit)} (${diff > 0 ? '+' : ''}${Math.round(diff * 100)}%)` : '', true);
   };
   const smartAmount = row => {
-    const desc = field(row, 'desc').value, amt = field(row, 'amount'), q = qtyIn(desc), u = q && usualRate(descKey(desc), q.qty);
+    const desc = field(row, 'desc').value, amt = field(row, 'amount');
+    // "Chicken 400+150+700": the amount is that sum
+    const s = sumIn(desc);
+    if (s && !isNaN(s.total)) {
+      if (!amt.value || amt.dataset.auto) {
+        amt.value = s.total;
+        amt.dataset.auto = '1';
+        updateTotal();
+      }
+      note(row, `${prettySum(s.expr)} = ${money(s.total)}`);
+      return;
+    }
+    const q = qtyIn(desc), u = q && usualRate(descKey(desc), q.qty);
     if (!q || !u) { if (amt.dataset.auto) note(row, ''); return; }
     if (!amt.value || amt.dataset.auto) {
       amt.value = Math.round(q.qty * u.rate);
@@ -1522,7 +1573,12 @@ function bulkExpenseModal(preset = {}) {
   rowsEl.addEventListener('input', e => {
     const row = e.target.closest('.bulk-row'), f = e.target.dataset.f;
     if (f === 'desc') smartAmount(row);
-    if (f === 'amount') { delete e.target.dataset.auto; rateCheck(row); }
+    if (f === 'amount') {
+      delete e.target.dataset.auto;
+      const v = e.target.value, n = calcAmount(v);
+      if (isSum(v)) note(row, isNaN(n) ? 'Finish the sum, e.g. 400+150+700' : `${prettySum(v)} = ${money(n)}`, isNaN(n));
+      else rateCheck(row);
+    }
   });
   // "Usual" buttons: add a row for something bought often, with its category and vendor
   const quick = modal.querySelector('.quick-add');
@@ -1621,7 +1677,7 @@ function expenseModal(e, preset = {}) {
     { name: 'date', label: 'Date', type: 'date', value: v.date, required: true },
     { name: 'category', label: 'Category', type: 'select', options: catOptions(), value: v.category },
     { name: 'desc', label: 'Description (e.g. 20kg rice, fridge repair, FSSAI license)', value: v.desc, cls: 'wide' },
-    { name: 'amount', label: 'Amount', type: 'money', value: v.amount, required: true },
+    { name: 'amount', label: 'Amount', type: 'money', value: v.amountCalc || v.amount, required: true },
     { name: 'vendorId', label: 'Vendor (if bought from a vendor)', type: 'select', options: vendorOptions(), value: v.vendorId || '' }
   ];
   if (isNew) fields.push({ name: 'paidNow', label: 'Paid to vendor now (blank = full, 0 = on credit)', type: 'money', raw: true, placeholder: 'Full amount' });
@@ -1698,7 +1754,7 @@ function pageExpenses() {
     <td>${fmtDate(e.date)}</td><td>${esc(e.category)}</td>
     <td>${esc(e.desc)}${e.note ? `<br><small class="muted">${esc(e.note)}</small>` : ''}${e.validTill ? `<br><span class="pill warn">valid till ${fmtDate(e.validTill)}</span>` : ''}${fileChips(e.files)}</td>
     <td>${e.vendorId ? esc(nameOf(S.vendors, e.vendorId)) : ''}</td><td>${esc(paidByLabel(e.paidBy))}</td>
-    <td class="num">${money(e.amount)}</td>
+    <td class="num">${money(e.amount)}${e.amountCalc ? `<br><small class="muted" title="How the amount was added up">${esc(prettySum(e.amountCalc))}</small>` : ''}</td>
     <td class="num"><button class="link" ${act(() => expenseModal(e))}>Edit</button><button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteExpense(e))}>✕</button></td></tr>`);
   if (list.length) rows.push(`<tr class="total"><td colspan="5">Total (${list.length} entries)</td><td class="num">${money(sum(list, e => e.amount))}</td><td></td></tr>`);
 
