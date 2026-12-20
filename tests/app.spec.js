@@ -429,3 +429,56 @@ test('vendor list works with the keyboard alone', async ({ page, isMobile }) => 
   await page.keyboard.press('Escape');
   await expect(ledger).toBeHidden();
 });
+
+/* a stand-in for the cloud, shared by the "devices" of a test */
+function fakeCloud() {
+  const rows = new Map();
+  let clock = Date.parse('2026-11-11T04:30:00Z');
+  const json = (r, body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  return {
+    rows,
+    put(kind, key, data) { rows.set(kind + '/' + key, { kind, key, data, deleted: !data, updated_at: new Date(clock += 1000).toISOString() }); },
+    async connect(page) {
+      await page.route('https://cloud.test/**', async r => {
+        const url = new URL(r.request().url());
+        if (url.pathname.startsWith('/auth/')) return json(r, { access_token: 'a', refresh_token: 'r', expires_in: 3600 });
+        if (r.request().method() === 'POST') { for (const x of r.request().postDataJSON()) this.put(x.kind, x.key, x.data); return json(r, {}); }
+        const since = (url.searchParams.get('updated_at') || '').replace('gte.', '');
+        const off = +url.searchParams.get('offset');
+        json(r, [...rows.values()].filter(x => !since || x.updated_at >= since).sort((a, b) => (a.updated_at < b.updated_at ? -1 : 1)).slice(off, off + 1000));
+      });
+      await page.goto('/index.html#settings');
+      const form = page.locator('form:has([name=url])');
+      for (const [n, v] of [['url', 'https://cloud.test'], ['key', 'k'], ['email', 'test@example.com'], ['password', 'test']]) await form.locator(`[name=${n}]`).fill(v);
+      await form.getByRole('button', { name: /Sign in/ }).click();
+      await expect(page.locator('#syncBtn')).toContainText('Synced');
+    }
+  };
+}
+const fundOf = page => page.evaluate(() => S.fundTx.map(t => `${t.id}:${t.type}:${t.amount}`).sort());
+
+test('emergency fund entries survive cloud sync, also with devices on an older version', async ({ page, browser }) => {
+  const cloud = fakeCloud();
+  // left over from 1.8.0: one entry still there, one an even older device had wiped
+  cloud.put('fundTx', 'kept', { id: 'kept', date: '2026-11-10', type: 'in', amount: 2000, note: '' });
+  cloud.put('fundTx', 'wiped', null);
+  await cloud.connect(page);
+  await page.evaluate(async () => { S.fundTx.push({ id: 'wiped', date: today(), type: 'in', amount: 1000, note: '' }, { id: 'used', date: today(), type: 'out', amount: 500, note: '' }); await cloud.sync(); });
+  expect(await fundOf(page)).toEqual(['kept:in:2000', 'used:out:500', 'wiped:in:1000']);
+  // older versions erase kinds they don't know, so the fund must never be sent as one
+  expect([...cloud.rows.values()].filter(r => r.kind === 'fundTx').length).toBe(2);
+
+  const context = await browser.newContext();
+  const other = await context.newPage();
+  await cloud.connect(other);
+  expect(await fundOf(other)).toEqual(await fundOf(page));
+
+  // a real delete reaches the other device and does not come back; unknown kinds are left alone
+  cloud.put('newerThing', 'n1', { id: 'n1' });
+  await page.evaluate(async () => { S.fundTx = S.fundTx.filter(t => t.id !== 'kept'); await cloud.sync(); await cloud.sync(); });
+  await other.evaluate(() => cloud.sync());
+  expect(await fundOf(other)).toEqual(['used:out:500', 'wiped:in:1000']);
+  expect(await fundOf(page)).toEqual(['used:out:500', 'wiped:in:1000']);
+  expect(cloud.rows.get('newerThing/n1').deleted).toBe(false);
+  await context.close();
+});

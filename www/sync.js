@@ -19,7 +19,12 @@
 const cloud = (() => {
   const CFG_KEY = 'ndp-cloud';
   const LIST_KINDS = ['owners', 'helpers', 'vendors', 'customers', 'items', 'itemSales', 'expenses',
-    'vendorPayments', 'helperTx', 'ownerTx', 'creditTx', 'fundTx', 'files'];
+    'vendorPayments', 'helperTx', 'ownerTx', 'creditTx', 'files'];
+  /* Emergency fund entries travel as "ownerTx" rows with this prefix. App versions before 1.8 don't know
+     a "fundTx" kind: they dropped such rows and then told the cloud they were deleted, which emptied the
+     fund on every device. Owner entries of a type they don't know are kept and left alone.           */
+  const FUND = 'fund~';
+  const KINDS = [...LIST_KINDS, 'sales', 'settings'];
   const LOCAL_SETTINGS = ['theme', 'lastBackup', 'hideHints']; // each device keeps its own
   const PAGE = 1000, BATCH = 400;
 
@@ -83,6 +88,10 @@ const cloud = (() => {
   function records() {
     const m = new Map();
     for (const kind of LIST_KINDS) for (const r of S[kind] || []) if (r && r.id) m.set(kind + '/' + r.id, { kind, key: r.id, data: r });
+    for (const r of S.fundTx) if (r && r.id) {
+      const key = FUND + r.id;
+      m.set('ownerTx/' + key, { kind: 'ownerTx', key, data: { ...r, id: key, type: 'fund-' + r.type } });
+    }
     for (const s of S.sales) if (s && s.date) m.set('sales/' + s.date, { kind: 'sales', key: s.date, data: s });
     m.set('settings/main', { kind: 'settings', key: 'main', data: sharedSettings() });
     return m;
@@ -97,7 +106,11 @@ const cloud = (() => {
       S.settings = next;
       return;
     }
-    if (kind !== 'sales' && !LIST_KINDS.includes(kind)) return; // made by a newer version of the app
+    if (kind === 'ownerTx' && key.startsWith(FUND)) {
+      kind = 'fundTx';
+      key = key.slice(FUND.length);
+      if (data) data = { ...data, id: key, type: data.type.replace('fund-', '') };
+    }
     const idf = kind === 'sales' ? 'date' : 'id';
     const arr = S[kind];
     const i = arr.findIndex(r => r && r[idf] === key);
@@ -206,13 +219,31 @@ const cloud = (() => {
         const setHash = (id, h) => { if (h) hashes[id] = h; else delete hashes[id]; };
         const first = !meta.cursor;
         let dirty = false, changed = false, cursor = meta.cursor;
+        // version 1.8.0 kept the fund under its own kind; forget those marks without telling the cloud "deleted"
+        for (const id of Object.keys(hashes)) if (!KINDS.includes(id.slice(0, id.indexOf('/')))) { delete hashes[id]; dirty = true; }
+        // after an update that understands more kinds of entries, read everything once, not just the latest changes
+        const kinds = KINDS.join() + ',fund';
+        const full = meta.kinds !== kinds;
 
         // 1. take what changed on the other devices (with a 2-minute overlap, repeats are harmless)
-        const rows = await pull(meta.cursor ? new Date(Date.parse(meta.cursor) - 120000).toISOString() : null);
+        const rows = await pull(meta.cursor && !full ? new Date(Date.parse(meta.cursor) - 120000).toISOString() : null);
         const local = records();
+        const inCloud = new Set(rows.map(r => r.kind + '/' + r.key));
+        const fundSeen = meta.fundSeen || (meta.fundSeen = {});
         for (const r of rows) {
           if (!cursor || r.updated_at > cursor) cursor = r.updated_at;
           const id = r.kind + '/' + r.key;
+          // a fund entry from a device still on 1.8.0: take it in once, never a deletion (see FUND)
+          if (r.kind === 'fundTx') {
+            const known = 'ownerTx/' + FUND + r.key;
+            if (!r.deleted && !fundSeen[r.key] && !inCloud.has(known) && !hashes[known] && !S.fundTx.some(t => t.id === r.key)) {
+              S.fundTx.push(r.data);
+              changed = true;
+            }
+            if (!r.deleted && !fundSeen[r.key]) { fundSeen[r.key] = 1; dirty = true; }
+            continue;
+          }
+          if (!KINDS.includes(r.kind)) continue; // made by a newer version of the app: not ours to touch
           const theirs = r.deleted ? null : fp(r.data);
           const mine = local.has(id) ? fp(local.get(id).data) : null;
           if (theirs === mine) { if (hashes[id] !== (theirs || undefined)) { setHash(id, theirs); dirty = true; } continue; }
@@ -224,7 +255,7 @@ const cloud = (() => {
           setHash(id, theirs);
           changed = dirty = true;
         }
-        if (cursor !== meta.cursor) { meta.cursor = cursor; dirty = true; }
+        if (cursor !== meta.cursor || full) { meta.cursor = cursor; meta.kinds = kinds; dirty = true; }
 
         // 2. send what changed on this device
         const now = records();

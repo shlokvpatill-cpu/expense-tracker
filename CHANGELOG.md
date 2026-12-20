@@ -2,6 +2,10 @@
 
 What changed in each version of the Expense Tracker. Newest first.
 
+## 1.8.1 – 20 Dec 2026
+- **Emergency Fund entries no longer disappear:** a phone still on a version older than 1.8 told cloud sync that the fund entries were deleted, which removed them on every device. Fund entries are now synced in a way older versions leave alone.
+- Devices no longer touch synced entries made by a newer version of the app, and read everything once after an update.
+
 ## 1.8.0 – 30 Nov 2026
 - **Emergency Fund:** a new page for the canteen's own savings account, kept apart from the owners, with its balance, what was put in and what was taken out. The old "Recurring Account" owner and its entries were moved here by themselves. The daily amount is added on Daily Entry under the owners; it comes out of the profit left to share, but is no longer counted as an owner's drawing.
 - **Udhaar is no longer counted as profit:** credit given to customers is money they still owe, so it is shown separately ("udhaar given, counted when paid back") and only counts as business on the day it is paid back.
