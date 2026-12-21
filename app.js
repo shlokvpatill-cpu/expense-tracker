@@ -627,7 +627,7 @@ function formModal({ title, fields, submit = 'Save', onSave, after, note = '' })
    entered in the meantime is kept. */
 let pendingFileDeletes = null, undoOffer = null;
 const LIST_KEYS = ['owners', 'helpers', 'vendors', 'customers', 'items', 'sales', 'itemSales', 'expenses',
-  'vendorPayments', 'helperTx', 'ownerTx', 'creditTx', 'files'];
+  'vendorPayments', 'helperTx', 'ownerTx', 'creditTx', 'fundTx', 'files'];
 const recKey = x => x.id || x.date;
 async function endUndoOffer() {
   const o = undoOffer;
@@ -642,7 +642,7 @@ async function endUndoOffer() {
     if (urlCache[id]) { URL.revokeObjectURL(urlCache[id]); delete urlCache[id]; }
   }
 }
-async function undoable(what, fn, after) {
+async function undoable(what, fn, after, verb = 'Deleted') {
   await endUndoOffer();
   const before = {};
   for (const k of LIST_KEYS) before[k] = JSON.parse(JSON.stringify(S[k] || []));
@@ -654,7 +654,7 @@ async function undoable(what, fn, after) {
   const el = document.createElement('div');
   el.className = 'toast undo';
   el.setAttribute('role', 'status');
-  el.innerHTML = `<span>Deleted ${esc(what)}</span>`;
+  el.innerHTML = `<span>${verb} ${esc(what)}</span>`;
   const btn = document.createElement('button');
   btn.type = 'button'; btn.className = 'link'; btn.textContent = 'Undo';
   btn.addEventListener('click', async () => {
@@ -1157,7 +1157,8 @@ function pageDaily() {
   setTools(`<button class="ghost" title="Previous day (Alt + ←)" ${act(() => go(addDays(date, -1)))}>‹ Prev</button>
     <input type="date" aria-label="Day" value="${date}" style="width:160px" ${onChange(el => el.value && go(el.value))}>
     <button class="ghost" title="Next day (Alt + →)" ${act(() => go(addDays(date, 1)))}>Next ›</button>
-    ${date !== today() ? `<button class="ghost" ${act(() => go(today()))}>Today</button>` : ''}`);
+    ${date !== today() ? `<button class="ghost" ${act(() => go(today()))}>Today</button>` : ''}
+    <button class="ghost" title="Entered on the wrong day? Move this day's entries to another date" ${act(() => moveDayModal(date))}>⇄ Move day…</button>`);
 
   const sale = S.sales.find(s => s.date === date) || {};
   const f = dayFigures(date);
@@ -1242,7 +1243,7 @@ function pageDaily() {
     await save();
   }, 'bonus') : `<div class="empty">Add helpers on the <a href="#helpers">Helpers</a> page.</div>`;
   const bonusRows = bonuses.map(b => `<tr><td>${esc(nameOf(S.helpers, b.helperId))}</td><td>${esc(b.note)}</td>
-    <td class="num">${money(b.amount)}</td><td class="num"><button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this bonus', () => { S.helperTx = S.helperTx.filter(x => x !== b); }))}>✕</button></td></tr>`);
+    <td class="num">${money(b.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(b, 'helper'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this bonus', () => { S.helperTx = S.helperTx.filter(x => x !== b); }))}>✕</button></td></tr>`);
 
   // owner withdrawals
   const wds = S.ownerTx.filter(t => t.date === date && t.type === 'withdraw');
@@ -1262,7 +1263,7 @@ function pageDaily() {
     await save();
   }, 'withdraw') : `<div class="empty">Add owners on the <a href="#owners">Owners</a> page.</div>`;
   const wdRows = wds.map(w => `<tr><td>${esc(nameOf(S.owners, w.ownerId))}</td><td>${esc(w.note)}</td>
-    <td class="num">${money(w.amount)}</td><td class="num"><button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.ownerTx = S.ownerTx.filter(x => x !== w); }))}>✕</button></td></tr>`);
+    <td class="num">${money(w.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(w, 'owner'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.ownerTx = S.ownerTx.filter(x => x !== w); }))}>✕</button></td></tr>`);
 
   // emergency fund: the usual amount is filled in
   const fundToday = S.fundTx.filter(t => t.date === date && t.type === 'in');
@@ -1277,7 +1278,7 @@ function pageDaily() {
   }, 'fund');
   formFlow.fund = { resume: () => goTo('form[data-form=credit] [name=customerId]') };
   const fundRows = fundToday.map(t => `<tr><td>Emergency fund</td><td>${esc(t.note)}</td><td class="num">${money(t.amount)}</td>
-    <td class="num"><button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this fund entry', () => { S.fundTx = S.fundTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
+    <td class="num" style="white-space:nowrap"><button class="link" ${act(() => fundTxModal(t.type, t))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this fund entry', () => { S.fundTx = S.fundTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
 
   // customer credit
   const ctx = S.creditTx.filter(t => t.date === date && !t.opening);
@@ -1368,6 +1369,80 @@ function pageDaily() {
       <small>Net profit ${date === today() ? 'today' : fmtDate(date)} · tap for summary</small><b class="${signCls(f.net)}">${money(f.net)}</b></button>
     <button type="button" class="ghost sm" aria-label="Copy day summary for WhatsApp" ${act(copy)}>⧉ Copy</button>
   </div>`;
+}
+
+/* Entries typed in under the wrong date: move some or all of a day to another date */
+function dayParts(date) {
+  const on = list => (list || []).filter(x => x.date === date);
+  const sale = S.sales.find(s => s.date === date);
+  const exps = on(S.expenses), expIds = new Set(exps.map(e => e.id));
+  const parts = [
+    { key: 'sales', label: 'Sales & items sold', sale, lists: { itemSales: on(S.itemSales) } },
+    { key: 'expenses', label: 'Expenses (with their bills and vendor payments)', lists: { expenses: exps, vendorPayments: on(S.vendorPayments),
+      files: S.files.filter(x => x.link && x.link.type === 'expense' && expIds.has(x.link.id) && x.date === date) } },
+    { key: 'helpers', label: 'Helper bonuses & payments', lists: { helperTx: on(S.helperTx) } },
+    { key: 'owners', label: 'Amounts taken by owners', lists: { ownerTx: on(S.ownerTx) } },
+    { key: 'fund', label: 'Emergency fund', lists: { fundTx: on(S.fundTx) } },
+    { key: 'credit', label: 'Customer udhaar & payments', lists: { creditTx: on(S.creditTx).filter(t => !t.opening) } }
+  ];
+  for (const p of parts) {
+    const all = Object.values(p.lists).flat().filter(x => !(p.key === 'expenses' && S.files.includes(x)));
+    p.count = all.length + (p.sale ? 1 : 0);
+    p.total = p.key === 'sales' ? (p.sale ? num(p.sale.cash) + num(p.sale.online) : 0) : sum(all, x => x.amount);
+  }
+  return parts.filter(p => p.count);
+}
+
+function moveDayModal(from) {
+  const parts = dayParts(from);
+  if (!parts.length) { toast('Nothing is entered on ' + fmtDate(from)); return; }
+  const k = reg(async form => {
+    const to = form.elements.to.value;
+    const chosen = parts.filter(p => form.elements['p_' + p.key].checked);
+    if (!to || to === from) { alert('Pick a different date to move to.'); return; }
+    if (!chosen.length) { alert('Tick at least one part of the day to move.'); return; }
+    const n = sum(chosen, p => p.count);
+    closeModal();
+    await undoable(`${n} entr${n === 1 ? 'y' : 'ies'} from ${fmtDate(from)} to ${fmtDate(to)}`, () => {
+      for (const p of chosen) {
+        for (const [list, items] of Object.entries(p.lists)) for (const x of items) {
+          x.date = to;
+          // daily entries count in the month of their day; salary, advances and profit shares keep their chosen month
+          if (['helperTx', 'ownerTx'].includes(list) && !['salary', 'advance', 'share'].includes(x.type)) x.month = to.slice(0, 7);
+        }
+        if (p.sale) {
+          const there = S.sales.find(s => s.date === to);
+          const empty = !num(p.sale.cash) && !num(p.sale.online);
+          if (there) {
+            // the other day has its own sales: add these to them (an empty line is just dropped)
+            there.cash = num(there.cash) + num(p.sale.cash);
+            there.online = num(there.online) + num(p.sale.online);
+            if (p.sale.note) there.note = [there.note, p.sale.note].filter(Boolean).join(' · ');
+            S.sales = S.sales.filter(s => s !== p.sale);
+          } else if (empty) S.sales = S.sales.filter(s => s !== p.sale);
+          else p.sale.date = to;
+        }
+      }
+    }, () => { UI.date = to; render(); }, 'Moved');
+  });
+  const toSale = d => S.sales.find(s => s.date === d);
+  openModal(`<h3>Move entries of ${fmtDate(from)}</h3>
+    <p class="hint" style="margin:0 0 12px">For entries typed in under the wrong date. Tick what to move; nothing is lost, and Undo appears for a few seconds after.</p>
+    <form data-submit="${k}">
+      <div class="field" style="max-width:220px;margin-bottom:12px"><label for="moveTo">Move to</label>
+        <input type="date" id="moveTo" name="to" value="${addDays(from, -1)}" required></div>
+      <div class="xl-people">${parts.map(p => `<label class="check"><input type="checkbox" name="p_${p.key}" checked>
+        <span>${esc(p.label)} <span class="muted">· ${p.count} entr${p.count === 1 ? 'y' : 'ies'}${p.total ? ' · ' + money(p.total) : ''}${p.key === 'sales' && p.sale && !p.total ? ' (empty – it will be removed)' : ''}</span></span></label>`).join('')}</div>
+      <p class="hint" id="moveNote" style="margin:12px 0 0"></p>
+      <div class="actions"><button type="button" class="ghost" ${act(closeModal)}>Cancel</button><button type="submit">Move</button></div>
+    </form>`);
+  // say what happens to the sales when the other day already has some
+  const to = document.getElementById('moveTo'), note = document.getElementById('moveNote');
+  const explain = () => {
+    const s = parts.find(p => p.key === 'sales'), there = to.value && toSale(to.value);
+    note.textContent = s && s.sale && s.total && there ? `${fmtDate(to.value)} already has sales of ${money(num(there.cash) + num(there.online))}; these sales will be added to them.` : '';
+  };
+  to.addEventListener('change', explain); explain();
 }
 
 function daySummaryText(date, f) {
@@ -1947,6 +2022,31 @@ function helperModal(h) {
   });
 }
 
+/* change one bonus / helper payment / owner entry: wrong date, amount or person */
+function entryEditModal(t, kind) {
+  const isHelper = kind === 'helper';
+  const people = isHelper ? helperOptions() : ownerOptions();
+  const fields = [
+    { name: isHelper ? 'helperId' : 'ownerId', label: isHelper ? 'Helper' : 'Owner', type: 'select', options: people, value: isHelper ? t.helperId : t.ownerId },
+    { name: 'date', label: 'Date', type: 'date', value: t.date, required: true },
+    { name: 'amount', label: 'Amount', type: 'money', value: t.amount, required: true }
+  ];
+  // salary, advance and month-end share belong to a chosen month; daily entries follow their date
+  const ownMonth = isHelper ? t.type !== 'bonus' : t.type === 'share';
+  if (ownMonth) fields.push({ name: 'month', label: isHelper ? 'Counts toward salary of' : 'Profit share for month', type: 'month', value: t.month || t.date.slice(0, 7), required: true });
+  fields.push({ name: 'note', label: 'Note', value: t.note, cls: 'wide' });
+  const what = { bonus: 'bonus', salary: 'salary payment', advance: 'advance', withdraw: 'amount taken', share: 'profit share', reimburse: 'repayment' }[t.type] || 'entry';
+  formModal({
+    title: 'Edit ' + what, fields,
+    onSave: async d => {
+      if (!d.amount) return false;
+      delete d.amountCalc;
+      Object.assign(t, d, ownMonth ? {} : { month: d.date.slice(0, 7) });
+      await save();
+    }
+  });
+}
+
 function helperTxModal(h, type) {
   const ym = UI.helperMonth;
   const m = helperMonth(h, ym);
@@ -2018,7 +2118,7 @@ function pageHelpers() {
 
   const txRows = tx.sort(byDateDesc).map(t => `<tr><td>${fmtDate(t.date)}</td><td>${esc(nameOf(S.helpers, t.helperId))}</td>
     <td><span class="pill ${t.type === 'bonus' ? 'accent' : t.type === 'advance' ? 'warn' : 'good'}">${t.type}</span> ${esc(t.note)}</td>
-    <td class="num">${money(t.amount)}</td><td class="num"><button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.helperTx = S.helperTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
+    <td class="num">${money(t.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(t, 'helper'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.helperTx = S.helperTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
   return `${periodPicker(P)}${sheet}
     <div class="card"><h2>Payments &amp; bonuses · ${esc(r.title)}</h2>
     ${table(['Date', 'Helper', 'Type', { t: 'Amount', cls: 'num' }, ''], txRows, 'No entries in this period')}</div>`;
@@ -2118,7 +2218,7 @@ function pageOwners() {
   const txList = S.ownerTx.filter(t => t.type !== 'reimburse' && (P.mode === 'month' ? (t.type === 'share' ? t.month === ym : t.date.startsWith(ym)) : inPeriod(r, t.date))).sort(byDateDesc);
   const txRows = txList.map(t => `<tr><td>${fmtDate(t.date)}</td><td>${esc(nameOf(S.owners, t.ownerId))}</td>
     <td>${t.type === 'withdraw' ? '<span class="pill accent">Daily withdrawal</span>' : '<span class="pill good">Month-end share</span>'} ${esc(t.note)}</td>
-    <td class="num">${money(t.amount)}</td><td class="num"><button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.ownerTx = S.ownerTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
+    <td class="num">${money(t.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(t, 'owner'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.ownerTx = S.ownerTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
 
   return `${S.owners.length && Math.abs(totalShare - 100) > 0.01 ? notice('shares', 'warn', `Owner shares add up to ${totalShare}% – they should add up to 100%.`) : ''}
   <div class="grid g3" style="grid-template-columns:1fr 2fr">

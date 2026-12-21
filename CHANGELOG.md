@@ -2,6 +2,11 @@
 
 What changed in each version of the Expense Tracker. Newest first.
 
+## 1.8.2 – 21 Dec 2026
+- **Move day…** on Daily Entry: entries typed in under the wrong date can be moved to the right day in one go. Tick which parts to move (sales and items, expenses with their bills and vendor payments, helper bonuses and payments, owners' amounts, emergency fund, udhaar); if the other day already has sales, they are added together. Undo appears for a few seconds after.
+- **Edit** next to helper bonuses and payments, owners' amounts and emergency fund entries (on Daily Entry, Helpers and Owners), to fix the date, amount, person or note. Before, they could only be deleted.
+- Undo after deleting an emergency fund entry now brings it back.
+
 ## 1.8.1 – 20 Dec 2026
 - **Emergency Fund entries no longer disappear:** a phone still on a version older than 1.8 told cloud sync that the fund entries were deleted, which removed them on every device. Fund entries are now synced in a way older versions leave alone.
 - Devices no longer touch synced entries made by a newer version of the app, and read everything once after an update.

@@ -482,3 +482,37 @@ test('emergency fund entries survive cloud sync, also with devices on an older v
   expect(cloud.rows.get('newerThing/n1').deleted).toBe(false);
   await context.close();
 });
+
+test('a day entered under the wrong date can be moved, and single entries edited', async ({ page }) => {
+  await openPage(page, 'daily');
+  await page.evaluate(async () => {
+    S.helpers.push({ id: 'h1', name: 'Rahul' }); S.owners.push({ id: 'o1', name: 'Namrata', share: 100 });
+    // 4 Dec: only the sales went in on the right day; everything else was typed in under 5 Dec
+    S.sales.push({ date: '2026-12-04', cash: 27200, online: 63170, note: '' }, { date: '2026-12-05', cash: 0, online: 0, note: '' });
+    S.expenses.push({ id: 'e1', date: '2026-12-05', category: 'Gas / Fuel', desc: 'Gas Cylinder', amount: 4800, paidBy: 'business', files: [] });
+    S.helperTx.push({ id: 'b1', date: '2026-12-05', helperId: 'h1', type: 'bonus', amount: 200, month: '2026-12' });
+    S.ownerTx.push({ id: 'w1', date: '2026-12-05', ownerId: 'o1', type: 'withdraw', amount: 3000, month: '2026-12' });
+    S.fundTx.push({ id: 'f1', date: '2026-12-05', type: 'in', amount: 3000, note: '' });
+    UI.date = '2026-12-05'; await save(); render();
+  });
+  await page.getByRole('button', { name: /Move day/ }).click();
+  const dlg = page.getByRole('dialog', { name: /Move entries of/ });
+  await expect(dlg.getByLabel('Move to')).toHaveValue('2026-12-04');
+  await expect(dlg).toContainText('empty – it will be removed');
+  await dlg.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(page.locator('.toast')).toContainText('Moved 5 entries from 05 Dec 2026 to 04 Dec 2026');
+  const day = d => page.evaluate(d => { const f = dayFigures(d); return [f.business, f.expenses, f.bonus, f.withdrawn, f.toFund, S.sales.filter(s => s.date === d).length]; }, d);
+  expect(await day('2026-12-04')).toEqual([90370, 4800, 200, 3000, 3000, 1]);
+  expect(await day('2026-12-05')).toEqual([0, 0, 0, 0, 0, 0]);
+  // Undo puts everything back where it was
+  await page.locator('.toast').getByRole('button', { name: 'Undo' }).click();
+  expect(await day('2026-12-05')).toEqual([0, 4800, 200, 3000, 3000, 1]);
+
+  // one entry on the wrong day: Edit changes its date
+  await page.evaluate(() => { UI.date = '2026-12-05'; render(); });
+  await page.locator('#step-bonus').getByRole('button', { name: 'Edit' }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit bonus' });
+  await edit.getByLabel('Date *').fill('2026-12-06');
+  await edit.getByRole('button', { name: 'Save' }).click();
+  expect(await page.evaluate(() => S.helperTx.map(t => t.date + ' ' + t.amount))).toEqual(['2026-12-06 200']);
+});
