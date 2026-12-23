@@ -2,7 +2,7 @@
 
 What changed in each version of the Expense Tracker. Newest first.
 
-## 1.9.0 – 23 Dec 2026
+## 1.9.0 – 23 Dec 2026 – A new look: Steel theme, graphs and the fish logo
 **A new look**
 - **Colours that mean something:** every page has its own colour and icon, and each kind of money keeps one colour everywhere: business blue, costs coral, owners violet, emergency fund amber, what is left green.
 - **Today in one card:** the day's net profit, the last 7 days as a line, and a bar that shows where the day's money went. The card turns green in profit, red in a loss, and stays violet until something is entered.
@@ -23,12 +23,12 @@ What changed in each version of the Expense Tracker. Newest first.
 - Small text on coloured cards and buttons is easier to read.
 - The Windows app opens in the colour of your theme, without a white flash.
 
-## 1.8.2 – 21 Dec 2026
+## 1.8.2 – 21 Dec 2026 – Fix entries made under the wrong date
 - **Move day…** on Daily Entry: entries typed in under the wrong date can be moved to the right day in one go. Tick which parts to move (sales and items, expenses with their bills and vendor payments, helper bonuses and payments, owners' amounts, emergency fund, udhaar); if the other day already has sales, they are added together. Undo appears for a few seconds after.
 - **Edit** next to helper bonuses and payments, owners' amounts and emergency fund entries (on Daily Entry, Helpers and Owners), to fix the date, amount, person or note. Before, they could only be deleted.
 - Undo after deleting an emergency fund entry now brings it back.
 
-## 1.8.1 – 20 Dec 2026
+## 1.8.1 – 20 Dec 2026 – Emergency fund entries stay in sync
 - **Emergency Fund entries no longer disappear:** a phone still on a version older than 1.8 told cloud sync that the fund entries were deleted, which removed them on every device. Fund entries are now synced in a way older versions leave alone.
 - Devices no longer touch synced entries made by a newer version of the app, and read everything once after an update.
 

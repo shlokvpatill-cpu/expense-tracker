@@ -1,0 +1,31 @@
+# Makes the page under "Releases" for every version that has none yet; title and text come from CHANGELOG.md.
+# Runs by itself when a version tag (v1.9.0) or a change to the changelog is pushed.
+name: Release pages
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - CHANGELOG.md
+      - scripts/release-pages.js
+      - .github/workflows/release-pages.yml
+
+permissions:
+  contents: write # to add a release page
+
+# one run at a time, so two never make the same page
+concurrency:
+  group: release-pages
+
+jobs:
+  pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # with all version tags
+      - run: node scripts/release-pages.js
+        env:
+          GH_TOKEN: ${{ github.token }}
