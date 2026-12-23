@@ -4,7 +4,7 @@ const path = require('path');
 const root = path.join(__dirname, '..');
 const pkg = require(path.join(root, 'package.json'));
 
-const KEEP = ['main.js', 'preload.js', 'package.json', 'index.html', 'styles.css', 'sync.js', 'excel.js', 'app.js', 'vendor', 'icon.ico'];
+const KEEP = ['main.js', 'preload.js', 'package.json', 'index.html', 'styles.css', 'sync.js', 'excel.js', 'visuals.js', 'app.js', 'vendor', 'icon.ico'];
 
 (async () => {
   const { packager } = await import('@electron/packager');

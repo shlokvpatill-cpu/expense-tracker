@@ -5,7 +5,7 @@ const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..'), out = path.join(root, 'www');
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out);
-for (const f of ['styles.css', 'sync.js', 'excel.js', 'app.js']) fs.copyFileSync(path.join(root, f), path.join(out, f));
+for (const f of ['styles.css', 'sync.js', 'excel.js', 'visuals.js', 'app.js']) fs.copyFileSync(path.join(root, f), path.join(out, f));
 fs.mkdirSync(path.join(out, 'vendor'));
 fs.copyFileSync(path.join(root, 'vendor', 'exceljs.min.js'), path.join(out, 'vendor', 'exceljs.min.js'));
 fs.copyFileSync(path.join(root, 'node_modules', '@capacitor', 'core', 'dist', 'capacitor.js'), path.join(out, 'capacitor.js'));

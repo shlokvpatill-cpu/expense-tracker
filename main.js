@@ -87,7 +87,12 @@ ipcMain.handle('excel:choose', async (e, current) => {
 });
 ipcMain.handle('excel:open', (e, file) => (/\.xlsx$/i.test(String(file)) ? shell.openPath(file) : 'Not an Excel file'));
 // keeps the window's title bar in step with the app's light / dark choice
-ipcMain.handle('theme:set', (e, t) => { nativeTheme.themeSource = ['light', 'dark'].includes(t) ? t : 'system'; });
+const useTheme = t => { nativeTheme.themeSource = ['light', 'dark'].includes(t) ? t : 'system'; return nativeTheme.shouldUseDarkColors ? '#0b0d1b' : '#b8c4de'; };
+ipcMain.handle('theme:set', (e, t) => { const colour = useTheme(t); BrowserWindow.fromWebContents(e.sender).setBackgroundColor(colour); });
+// the theme chosen last time, so the window opens in its colour instead of flashing white
+function savedTheme() {
+  try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8').replace(/^\uFEFF/, '')).settings.theme || 'light'; } catch { return 'light'; }
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -95,7 +100,7 @@ function createWindow() {
     height: 820,
     show: false,
     title: 'N.D. Patil Canteen',
-    backgroundColor: '#f4f5f7',
+    backgroundColor: useTheme(savedTheme()),
     icon: path.join(__dirname, 'icon.ico'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true }
   });

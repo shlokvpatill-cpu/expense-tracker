@@ -3,12 +3,16 @@
   "appName": "N.D. Patil Canteen",
   "webDir": "www",
   "android": {
-    "allowMixedContent": false
+    "allowMixedContent": false,
+    "backgroundColor": "#8e1b3a"
   },
   "plugins": {
+    "SystemBars": {
+      "initialViewportFitValueHint": "cover"
+    },
     "LocalNotifications": {
       "smallIcon": "ic_stat_notify",
-      "iconColor": "#c2410c"
+      "iconColor": "#8e1b3a"
     }
   }
 }

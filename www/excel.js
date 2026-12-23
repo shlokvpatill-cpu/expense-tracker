@@ -74,7 +74,7 @@ const excel = (() => {
     row.font = { bold: true, color: { argb: 'FFFFFFFF' } };
     row.alignment = { vertical: 'middle', wrapText: true };
     row.height = 30;
-    row.eachCell(c => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC2410C' } }; });
+    row.eachCell(c => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4254F6' } }; });
   }
   function styleTotal(row) {
     row.font = { bold: true };
@@ -201,11 +201,11 @@ const excel = (() => {
         ${on ? labelBox(h) + '<span class="muted">Cut</span>' : '<span class="muted">bonus goes into Expense</span>'}</div>`;
     }).join('');
     const download = async () => {
-      toast('Making the Excel file…');
+      toast('Making the Excel file…', 'note');
       try { await saveFile(new Blob([await build()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileName()); }
       catch (e) { alert('Could not make the Excel file: ' + e.message); }
     };
-    return `<div class="card"><h2>Excel sheet</h2>
+    return `<div class="card"><h2>${mark('sheet', 'green')}Excel sheet</h2>
       <p class="hint">The same layout as your own sheet: one row per day with Online, Cash, each person's cut, Expense, Profit, and what owners paid from their own pocket – plus weekly and monthly totals.</p>
       ${native ? `
       <label class="check" style="margin-bottom:8px"><input type="checkbox" ${c.auto ? 'checked' : ''} ${onChange(el => setCfg({ auto: el.checked }).then(() => { render(); if (el.checked) schedule(500); }))}> Keep this Excel file updated automatically</label>

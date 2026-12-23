@@ -1,5 +1,5 @@
 // Builds the web version (the iPhone Home Screen app): npm run web  ->  dist/web
-// dist/web is what gets published on GitHub Pages (see scripts/publish-web.md).
+// dist/web is what gets published on GitHub Pages (the gh-pages branch).
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const root = path.join(__dirname, '..');
 const out = path.join(root, 'dist', 'web');
@@ -9,7 +9,18 @@ fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(path.join(out, 'vendor'), { recursive: true });
 const copy = (from, to = from) => fs.copyFileSync(path.join(root, from), path.join(out, to));
 
-for (const f of ['index.html', 'styles.css', 'sync.js', 'excel.js', 'app.js']) copy(f);
+// The page asks for its files with a stamp made from their contents (app.js?v=1a2b3c4d), and every file carries the
+// same stamp: phones keep files for a while, and this way they never mix the files of two versions (see sw.js).
+const own = ['styles.css', 'sync.js', 'excel.js', 'visuals.js', 'app.js'];
+const read = f => fs.readFileSync(path.join(root, f), 'utf8');
+const stamp = ['index.html', ...own].reduce((h, f) => h.update(read(f)), crypto.createHash('sha1')).digest('hex').slice(0, 8);
+let page = read('index.html');
+for (const f of own) {
+  if (!page.includes(`"${f}"`)) throw new Error('index.html does not load ' + f);
+  page = page.replace(`"${f}"`, `"${f}?v=${stamp}"`);
+  fs.writeFileSync(path.join(out, f), `/* ${pkg.version} - ${stamp} */\n` + read(f));
+}
+fs.writeFileSync(path.join(out, 'index.html'), page);
 copy('vendor/exceljs.min.js');
 copy('vendor/exceljs-LICENSE.txt');
 for (const f of ['apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'maskable-512.png', 'favicon.svg']) copy('branding/final/' + f, f);
@@ -22,8 +33,8 @@ fs.writeFileSync(path.join(out, 'manifest.webmanifest'), JSON.stringify({
   scope: './',
   display: 'standalone',
   orientation: 'portrait',
-  theme_color: '#c2410c',
-  background_color: '#f4f5f7',
+  theme_color: '#b8c4de',
+  background_color: '#b8c4de',
   icons: [
     { src: 'icon-192.png', sizes: '192x192', type: 'image/png' },
     { src: 'icon-512.png', sizes: '512x512', type: 'image/png' },
@@ -44,7 +55,8 @@ for (const f of files.sort()) hash.update(f).update(fs.readFileSync(path.join(ou
 const cache = `canteen-${pkg.version}-${hash.digest('hex').slice(0, 8)}`;
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8')
   .replace("'__CACHE__'", JSON.stringify(cache))
-  .replace("'__FILES__'", JSON.stringify(['./', ...files.filter(f => f !== 'vendor/exceljs-LICENSE.txt')]));
+  .replace("'__STAMP__'", JSON.stringify(stamp))
+  .replace("'__FILES__'", JSON.stringify(['./', ...files.filter(f => f !== 'vendor/exceljs-LICENSE.txt').map(f => own.includes(f) ? `${f}?v=${stamp}` : f)]));
 fs.writeFileSync(path.join(out, 'sw.js'), sw);
 fs.writeFileSync(path.join(out, '.nojekyll'), '');
 console.log(`web app ready: ${path.relative(root, out)} (${files.length + 1} files, offline copy ${cache})`);

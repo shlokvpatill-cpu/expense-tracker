@@ -298,15 +298,16 @@ async function saveFile(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 
-function toast(msg) {
-  document.querySelectorAll('.toast').forEach(t => t.remove());
+/* a short message at the bottom: tone 'done' has a tick, 'note' only tells you something */
+function toast(msg, tone = 'done') {
+  document.querySelectorAll('.toast, .toast-out').forEach(t => t.remove());
   const t = document.createElement('div');
   t.className = 'toast';
   t.setAttribute('role', 'status');
   t.setAttribute('aria-live', 'polite');
-  t.textContent = msg;
+  t.innerHTML = `<span class="n ${tone}" aria-hidden="true">${icon(tone === 'done' ? 'check' : 'info')}</span><span>${esc(msg)}</span>`;
   document.body.appendChild(t);
-  setTimeout(() => t.remove(), 2200);
+  setTimeout(() => Motion.dismiss(t), 2200);
 }
 
 /* ---------------- event plumbing ----------------
@@ -415,8 +416,9 @@ document.addEventListener('change', e => {
   const lbl = e.target.closest && e.target.closest('.file-pick');
   if (!lbl) return;
   const n = e.target.files.length;
+  const text = lbl.querySelector('span');
   lbl.classList.toggle('has', n > 0);
-  lbl.firstChild.textContent = lbl.firstChild.textContent.replace(/ \(\d+\)$/, '') + (n ? ` (${n})` : '');
+  text.textContent = text.textContent.replace(/ \(\d+\)$/, '') + (n ? ` (${n})` : '');
 });
 // remember that something was typed in a popup, so it is not closed by accident
 document.addEventListener('input', e => {
@@ -442,8 +444,8 @@ function fieldHTML(f) {
     input = `<textarea name="${f.name}" ${req} placeholder="${esc(f.placeholder || '')}">${esc(v)}</textarea>`;
   } else if (f.type === 'file') {
     input = isApp
-      ? `<div class="row" style="gap:8px"><label class="btn ghost file-pick">📷 Take photo<input type="file" name="${f.name}" accept="image/*" capture="environment" hidden></label>
-         <label class="btn ghost file-pick">🖼️ Choose files<input type="file" name="${f.name}" multiple accept="image/*,application/pdf" hidden></label></div>`
+      ? `<div class="row" style="gap:8px"><label class="btn ghost file-pick">${icon('camera')}<span>Take photo</span><input type="file" name="${f.name}" accept="image/*" capture="environment" hidden></label>
+         <label class="btn ghost file-pick">${icon('image')}<span>Choose files</span><input type="file" name="${f.name}" multiple accept="image/*,application/pdf" hidden></label></div>`
       : `<input type="file" name="${f.name}" id="${id}" multiple accept="image/*,application/pdf">`;
   } else if (f.type === 'money') {
     // a text box, so sums like 400+150+700 can be typed; the phone keypad (inputmode tel) has a + key
@@ -589,17 +591,23 @@ function personFlow(key, idField, lastAmount, doneToday, people, whenAllDone) {
 /* ---------------- modal ---------------- */
 
 function openModal(html, size) {
-  const cls = size === true ? 'big' : size || '';
-  document.getElementById('modalRoot').innerHTML =
-    `<div class="modal-bg"><div class="modal ${cls}" role="dialog" aria-modal="true">${html}</div></div>`;
+  const cls = size === true ? 'big' : size || '', root = document.getElementById('modalRoot'), closing = document.querySelector('.modal-bg.leaving');
+  // one popup following another (Pay a vendor → back to the vendor) doesn't dim the page a second time
+  const swap = !!root.firstElementChild || !!closing;
+  if (closing) closing.remove();
+  root.innerHTML = `<div class="modal-bg ${swap ? 'swap' : ''}"><div class="modal sheet ${cls}" role="dialog" aria-modal="true">${html}</div></div>`;
   const modal = document.querySelector('#modalRoot .modal');
   const h = modal.querySelector('h3');
   if (h) { h.id = 'modalTitle'; modal.setAttribute('aria-labelledby', 'modalTitle'); }
   enhanceClickables(modal);
   const first = document.querySelector('.modal input:not([type=file]):not([type=date]), .modal select');
-  if (first) first.focus();
+  if (first) first.focus({ preventScroll: true }); // the popup may still be sliding in
 }
-function closeModal() { document.getElementById('modalRoot').innerHTML = ''; }
+function closeModal() {
+  const root = document.getElementById('modalRoot');
+  Motion.leave(root.firstElementChild);
+  root.innerHTML = '';
+}
 function requestClose() {
   const m = document.querySelector('.modal');
   if (m && m.dataset.dirty && !confirm('Close without saving? What you typed will be lost.')) return;
@@ -634,7 +642,7 @@ async function endUndoOffer() {
   if (!o) return;
   undoOffer = null;
   clearTimeout(o.timer);
-  if (o.el.isConnected) o.el.remove();
+  Motion.dismiss(o.el);
   // the offer is over: now the bill photos of deleted entries really go
   const keep = new Set(S.files.map(f => f.id));
   for (const id of o.files) if (!keep.has(id)) {
@@ -642,7 +650,7 @@ async function endUndoOffer() {
     if (urlCache[id]) { URL.revokeObjectURL(urlCache[id]); delete urlCache[id]; }
   }
 }
-async function undoable(what, fn, after, verb = 'Deleted') {
+async function undoable(what, fn, after, verb = 'Deleted', undone = after) {
   await endUndoOffer();
   const before = {};
   for (const k of LIST_KEYS) before[k] = JSON.parse(JSON.stringify(S[k] || []));
@@ -672,11 +680,11 @@ async function undoable(what, fn, after, verb = 'Deleted') {
     await endUndoOffer();
     await save();
     render();
-    if (after) after();
+    if (undone) undone();
     toast('Put back');
   });
   el.appendChild(btn);
-  document.querySelectorAll('.toast').forEach(t => t.remove());
+  document.querySelectorAll('.toast, .toast-out').forEach(t => t.remove());
   document.body.appendChild(el);
   undoOffer = { el, files, timer: setTimeout(endUndoOffer, 8000) };
 }
@@ -777,84 +785,25 @@ function helperMonth(h, ym) {
   return { salary, bonus, paid, due: salary - paid };
 }
 
+// everything money was spent on, by name: the expense categories plus what the helpers were paid
+function spending(f) {
+  const a = { ...f.byCat };
+  if (f.bonus) a['Helper bonus'] = (a['Helper bonus'] || 0) + f.bonus;
+  if (f.salary) a.Salaries = (a.Salaries || 0) + f.salary;
+  return a;
+}
+
 /* ================================================================
-   CHART
+   FIGURES FOR THE CHARTS (visuals.js draws them)
    ================================================================ */
+
+const phone = window.matchMedia('(max-width: 760px)');
 
 function niceStep(raw) {
   if (!(raw > 0)) return 1;
   const p = Math.pow(10, Math.floor(Math.log10(raw)));
   const f = raw / p;
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
-}
-
-const PROFIT = '#16a34a', LOSS = '#dc2626';
-let chartN = 0;
-
-/* Line chart. points: [{label, short, values:[...]}]; series: [{name, color, signed}]
-   A "signed" series is drawn green above zero and red below it. */
-const phone = window.matchMedia('(max-width: 760px)');
-// touch screens have no hover: tapping a point on a graph shows its figures
-document.addEventListener('click', e => {
-  const r = e.target.closest && e.target.closest('.chart [data-tip]');
-  if (r && (isApp || phone.matches)) toast(r.dataset.tip);
-});
-
-function lineChart(points, series, { height = 240 } = {}) {
-  if (!points.length) return '<div class="empty">No data yet</div>';
-  // on a phone the chart is drawn narrower, so the labels stay readable
-  const small = phone.matches;
-  const W = small ? 400 : 780, H = height, pl = small ? 46 : 58, pr = small ? 10 : 14, pt = 12, pb = 30;
-  const all = points.flatMap(p => p.values);
-  let max = Math.max(0, ...all), min = Math.min(0, ...all);
-  if (max === min) max = 1000;
-  const step = niceStep((max - min) / 4);
-  max = Math.ceil(max / step) * step;
-  min = Math.floor(min / step) * step;
-  const y = v => pt + (max - v) / (max - min) * (H - pt - pb);
-  const n = points.length, span = W - pl - pr;
-  const x = i => n === 1 ? pl + span / 2 : pl + i * span / (n - 1);
-  const y0 = y(0), id = 'ch' + (++chartN);
-  let out = `<defs><clipPath id="${id}p"><rect x="0" y="0" width="${W}" height="${y0}"/></clipPath>
-    <clipPath id="${id}n"><rect x="0" y="${y0}" width="${W}" height="${H - y0}"/></clipPath></defs>`;
-  for (let v = min; v <= max + step / 2; v += step) {
-    out += `<line x1="${pl}" x2="${W - pr}" y1="${y(v)}" y2="${y(v)}" class="${v === 0 ? 'ax-zero' : 'ax-grid'}" />
-      <text x="${pl - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" class="ax-text">${shortMoney(v)}</text>`;
-  }
-  series.forEach((s, si) => {
-    const line = points.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.values[si]).toFixed(1)}`).join(' ');
-    if (s.signed) {
-      const area = `${line} L${x(n - 1).toFixed(1)},${y0} L${x(0).toFixed(1)},${y0} Z`;
-      out += `<path d="${area}" fill="${PROFIT}" opacity=".13" clip-path="url(#${id}p)"/>
-        <path d="${area}" fill="${LOSS}" opacity=".13" clip-path="url(#${id}n)"/>
-        <path d="${line}" fill="none" stroke="${PROFIT}" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#${id}p)"/>
-        <path d="${line}" fill="none" stroke="${LOSS}" stroke-width="2.2" stroke-linejoin="round" clip-path="url(#${id}n)"/>`;
-    } else {
-      out += `<path d="${line}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round"/>`;
-    }
-    if (n <= 62) {
-      points.forEach((p, i) => {
-        const v = p.values[si];
-        out += `<circle cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="${n > 31 ? 2 : 3}" fill="${s.signed ? (v >= 0 ? PROFIT : LOSS) : s.color}"/>`;
-      });
-    }
-  });
-  // one invisible column per point, so hovering anywhere near it shows its values
-  const colW = n === 1 ? span : span / (n - 1);
-  points.forEach((p, i) => {
-    const tip = [p.label, ...series.map((s, si) => `${s.name}: ${money(p.values[si])}`)].join('\n');
-    out += `<rect x="${(x(i) - colW / 2).toFixed(1)}" y="${pt}" width="${colW.toFixed(1)}" height="${H - pt - pb}" fill="transparent" data-tip="${esc(tip)}"><title>${esc(tip)}</title></rect>`;
-  });
-  const every = Math.ceil(n / (small ? 6 : 12));
-  points.forEach((p, i) => {
-    // the last label is right-aligned so it is not cut off at the edge
-    const anchor = n > 1 && i === n - 1 ? 'end' : 'middle';
-    if (i % every === 0) out += `<text x="${(anchor === 'end' ? x(i) + 4 : x(i)).toFixed(1)}" y="${H - 10}" text-anchor="${anchor}" font-size="11" class="ax-text">${esc(p.short || p.label)}</text>`;
-  });
-  const legend = `<div class="legend">${series.map(s => s.signed
-    ? `<span><i style="background:${PROFIT}"></i>Profit</span><span><i style="background:${LOSS}"></i>Loss</span>`
-    : `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join('')}</div>`;
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(series.map(s => s.name).join(', '))} chart">${out}</svg>${legend}`;
 }
 
 const weekStart = d => addDays(d, -((new Date(d + 'T00:00').getDay() + 6) % 7)); // Monday
@@ -884,6 +833,20 @@ function periodPoints(from, to, group, value = f => [round2(f.net)]) {
   return pts;
 }
 
+/* the first of these points that has any entries: a graph's line starts there */
+function startOf(pts) {
+  let first = '9999';
+  for (const k of ['sales', 'expenses', 'helperTx', 'creditTx']) for (const x of S[k]) if (x.date && x.date < first) first = x.date;
+  return Math.max(0, pts.findIndex(p => p.to >= first));
+}
+/* the last of these points to draw: until something is entered for today (or this month) the line stops
+   at the one before, instead of crashing to ₹0 every morning */
+function endOf(pts) {
+  const p = pts[pts.length - 1];
+  const waiting = p && p.to >= today() && !p.f.business && !p.f.expenses && !p.f.bonus && !p.f.salary;
+  return pts.length - (waiting ? 2 : 1);
+}
+
 /* ================================================================
    UI STATE + ROUTER
    ================================================================ */
@@ -898,6 +861,7 @@ const UI = {
   creditPeriod: newPeriod(),
   itemPeriod: newPeriod(),
   billPeriod: newPeriod('all'),
+  dash: '30d',
   itemDate: today(),
   reportYear: String(new Date().getFullYear()),
   ownerMonth: thisMonth(),
@@ -924,24 +888,35 @@ const ROUTES = {
 };
 
 let currentRoute = '';
-function setTools(html) { document.getElementById('pageTools').innerHTML = html; }
+function setTools(html) { const t = document.getElementById('pageTools'); t.innerHTML = html; t.classList.toggle('many', t.children.length > 1); t.classList.toggle('split', !!t.querySelector('.own')); }
 
 function render() {
   if (S && fixFundEntries(S)) save();
   const r = ROUTES[location.hash.slice(1)] ? location.hash.slice(1) : 'dashboard';
-  if (r !== currentRoute) { currentRoute = r; if (!document.querySelector('.modal')) { handlers = {}; } window.scrollTo(0, 0); }
+  const opened = r !== currentRoute, was = Motion.before(), used = switchInUse();
+  if (opened) { currentRoute = r; if (!document.querySelector('.modal')) { handlers = {}; } window.scrollTo(0, 0); }
   const [title, fn] = ROUTES[r];
+  document.querySelector('.main').className = 'main h-' + HUE[r]; // the page's own colour
+  document.getElementById('pageIcon').innerHTML = icon(r, 'h-' + HUE[r]);
   document.getElementById('pageTitle').textContent = title;
+  document.getElementById('pageSub').innerHTML = pageSub(r);
   document.getElementById('brandName').textContent = S.settings.name;
   applyTheme();
   document.title = S.settings.name + ' – ' + title;
   setTools('');
-  document.getElementById('view').innerHTML = fn();
+  const view = document.getElementById('view');
+  view.innerHTML = fn();
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + r));
   document.getElementById('sidebar').classList.remove('open');
   document.body.classList.toggle('daybar-on', r === 'daily');
   enhanceClickables(document.querySelector('.main'));
   loadThumbs();
+  view.querySelectorAll('.people').forEach(titleCells);
+  Viz.mount(view);
+  Motion.after(was, opened);
+  Motion.numbers(view, r);
+  Motion.flows(view);
+  if (used && !opened) used();
   // Daily Entry: start typing straight away in Cash (not on phones, where it would pop up the keyboard)
   if (r !== 'daily') UI.focusedDay = null;
   else if (UI.focusedDay !== UI.date && !isApp && !phone.matches && !document.querySelector('.modal') && !resumeAfterRender) {
@@ -951,27 +926,50 @@ function render() {
   resumeFlow();
 }
 
+/* the line under the page title: a greeting on the Dashboard, and on Daily Entry the day being filled in,
+   spelled out so that entries don't end up on the wrong date */
+const longDay = d => new Date(d + 'T00:00').toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
+function pageSub(r) {
+  if (r === 'dashboard') {
+    const h = new Date().getHours();
+    return `${h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'} · ${longDay(today())}`;
+  }
+  if (r !== 'daily') return '';
+  const ago = Math.round((new Date(today() + 'T00:00') - new Date(UI.date + 'T00:00')) / 864e5);
+  const word = !ago ? 'Today' : ago === 1 ? 'Yesterday' : ago === -1 ? 'Tomorrow' : ago > 0 ? `${ago} days ago` : `${-ago} days ahead`;
+  return `<b class="${ago ? 'other-day' : ''}">${word}</b> · ${longDay(UI.date)}`;
+}
+
+/* "Weekly", "30 days"… pressed from the keyboard: the page is redrawn, and the same button gets the focus back */
+function switchInUse() {
+  const b = document.activeElement, box = b && b.closest('.main .tabs');
+  if (!box) return null;
+  const all = () => [...document.querySelectorAll('.main .tabs')], t = all().indexOf(box), i = [...box.querySelectorAll('button')].indexOf(b);
+  return () => { const same = all()[t]; if (same && same.querySelectorAll('button')[i]) same.querySelectorAll('button')[i].focus({ preventScroll: true }); };
+}
+
 /* theme: 'system' follows Windows, or 'light' / 'dark' */
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 const isDark = () => (S.settings.theme || 'light') === 'system' ? darkQuery.matches : S.settings.theme === 'dark';
 let appliedTheme = null;
 function applyTheme() {
   const t = S.settings.theme || 'light';
-  document.documentElement.dataset.theme = t;
+  document.documentElement.classList.toggle('dark', isDark());
   document.documentElement.classList.toggle('hide-hints', !!S.settings.hideHints || touchOnly);
+  // index.html reads this, so a dark app also opens dark
+  try { localStorage.setItem('ndp-dark', isDark() ? '1' : ''); } catch (e) { /* storage blocked */ }
   if (t !== appliedTheme && native && native.setTheme) native.setTheme(t);
   appliedTheme = t;
   // window / browser bar colour matches the page background of the theme in use
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = isDark() ? '#111418' : '#f4f5f7';
+  if (meta) meta.content = isDark() ? '#0b0d1b' : '#b8c4de';
   // phone status bar: dark icons on the light theme, light icons on the dark theme
   if (isApp) plugin('SystemBars').setStyle({ style: isDark() ? 'DARK' : 'LIGHT' }).catch(() => {});
 }
 async function setTheme(t) {
   S.settings.theme = t;
-  applyTheme();
+  Motion.crossfade(render);
   await save();
-  render();
 }
 darkQuery.addEventListener('change', () => { if (S) applyTheme(); });
 
@@ -979,11 +977,39 @@ window.addEventListener('hashchange', render);
 // side menu shows its Ctrl+number shortcut (computer only)
 if (!touchOnly) document.querySelectorAll('#nav a').forEach((a, i) => { if (i < 10) a.insertAdjacentHTML('beforeend', `<span class="key">Ctrl+${(i + 1) % 10}</span>`); });
 document.getElementById('menuBtn').addEventListener('click', () => document.getElementById('sidebar').classList.toggle('open'));
-// tapping outside the open menu on a phone closes it
+// the open menu on a phone: a tap outside only closes it (whatever lies under the finger is not pressed), and so does a tap on a page
 document.addEventListener('click', e => {
   const sb = document.getElementById('sidebar');
-  if (sb.classList.contains('open') && !sb.contains(e.target) && !e.target.closest('#menuBtn')) sb.classList.remove('open');
-});
+  if (!sb.classList.contains('open') || e.target.closest('#menuBtn')) return;
+  if (!sb.contains(e.target)) { e.preventDefault(); e.stopPropagation(); } else if (!e.target.closest('#nav a')) return;
+  sb.classList.remove('open');
+}, true);
+
+/* While the phone menu or a popup is open, the page behind it stays where it is. Hiding its overflow is enough
+   on computers and Android; on an iPhone a finger could still drag it, so there only things that scroll by themselves move. */
+(() => {
+  const root = document.documentElement, sidebar = document.getElementById('sidebar'), popups = document.getElementById('modalRoot');
+  const scrolls = el => {
+    for (; el && el !== document.body; el = el.parentElement) {
+      const c = getComputedStyle(el);
+      if ((/auto|scroll/.test(c.overflowY) && el.scrollHeight > el.clientHeight + 1) || (/auto|scroll/.test(c.overflowX) && el.scrollWidth > el.clientWidth + 1)) return true;
+    }
+    return false;
+  };
+  const drag = e => { if (e.cancelable && e.touches.length === 1 && !scrolls(e.target)) e.preventDefault(); };
+  const check = () => {
+    const held = sidebar.classList.contains('open') || !!popups.querySelector('.modal');
+    if (held === root.classList.contains('held')) return;
+    // on a computer the room of the scroll bar is kept, so the page doesn't jump sideways
+    root.style.scrollbarGutter = held && innerWidth > root.clientWidth ? 'stable' : '';
+    root.classList.toggle('held', held);
+    document[held ? 'addEventListener' : 'removeEventListener']('touchmove', drag, { passive: false });
+  };
+  new MutationObserver(check).observe(sidebar, { attributes: true, attributeFilter: ['class'] });
+  new MutationObserver(check).observe(popups, { childList: true });
+  // the phone turned sideways, or the window made wider: the menu is part of the page there
+  window.matchMedia('(max-width: 760px)').addEventListener('change', e => { if (!e.matches) sidebar.classList.remove('open'); });
+})();
 
 // Android back button: close the popup or menu first, then go back a page, then leave the app
 if (isApp) {
@@ -999,9 +1025,9 @@ if (isApp) {
 /* shared bits */
 function monthPicker(value, onPick) {
   return `<div class="row no-print">
-    <button class="ghost" aria-label="Previous month" ${act(() => onPick(addMonths(value, -1)))}>‹</button>
-    <input type="month" aria-label="Month" value="${value}" style="width:160px" ${onChange(el => el.value && onPick(el.value))}>
-    <button class="ghost" aria-label="Next month" ${act(() => onPick(addMonths(value, 1)))}>›</button></div>`;
+    <button class="ghost icon-btn" aria-label="Previous month" title="Previous month" ${act(() => onPick(addMonths(value, -1)))}>${icon('left')}</button>
+    <input type="month" aria-label="Month" value="${value}" class="when" ${onChange(el => el.value && onPick(el.value))}>
+    <button class="ghost icon-btn" aria-label="Next month" title="Next month" ${act(() => onPick(addMonths(value, 1)))}>${icon('right')}</button></div>`;
 }
 
 /* a warning strip with a ✕; closing it hides that warning on this device for the rest of the day */
@@ -1013,30 +1039,54 @@ function notice(id, cls, html) {
     for (const k of Object.keys(hiddenNotices)) if (hiddenNotices[k] !== today()) delete hiddenNotices[k];
     try { localStorage.setItem('ndp-hidden-notices', JSON.stringify(hiddenNotices)); } catch (e) { /* storage blocked */ }
     render();
-  })}>✕</button></div>`;
+  })}>${icon('x')}</button></div>`;
 }
 
+// a figure with its picture; cls 'accent' is the main figure of the page, shown on the lit card
 function stat(label, value, cls = '', sub = '') {
-  return `<div class="stat ${cls}"><div class="label">${esc(label)}</div><div class="value">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
+  return `<div class="stat ${cls === 'accent' ? 'lit' : cls}">${markFor(label)}<div class="label">${esc(label)}</div><div class="value" data-roll="${esc(label)}">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
 }
 
 function fileChips(ids) {
   if (!ids || !ids.length) return '';
   return `<div class="chips">${ids.map(id => {
     const f = find(S.files, id);
-    return f ? `<button class="chip" ${act(() => viewFile(id))}>📎 ${esc(f.name.length > 18 ? f.name.slice(0, 16) + '…' : f.name)}</button>` : '';
+    return f ? `<button class="chip" ${act(() => viewFile(id))}>${icon('clip')}${esc(f.name.length > 18 ? f.name.slice(0, 16) + '…' : f.name)}</button>` : '';
   }).join('')}</div>`;
 }
 
-function table(headers, rows, emptyMsg = 'Nothing here yet') {
+// the usual "Business" is left out of the phone's shorter list
+const paidCell = e => `<td class="c-paid ${e.paidBy && e.paidBy !== 'business' ? '' : 'usual'}">${esc(paidByLabel(e.paidBy))}</td>`;
+
+/* cls "entries": on a phone each row becomes two or three short lines instead of a wide table;
+   "people": each row becomes a small card, with the column titles next to the figures */
+function table(headers, rows, emptyMsg = 'Nothing here yet', cls = '') {
   const th = headers.map(h => typeof h === 'string' ? `<th>${h}</th>` : `<th class="${h.cls || ''}">${h.t}</th>`).join('');
-  return `<div class="table-wrap"><table><thead><tr>${th}</tr></thead><tbody>${rows.length ? rows.join('')
-    : `<tr><td colspan="${headers.length}" class="empty">${emptyMsg}</td></tr>`}</tbody></table></div>`;
+  return `<div class="table-wrap"><table class="${headers[0] === 'Date' ? 'dated' : ''} ${cls}"><thead><tr>${th}</tr></thead><tbody>${rows.length ? rows.join('')
+    : `<tr><td colspan="${headers.length}" class="empty">${cls && currentRoute !== 'daily' ? `<span class="mark">${icon(currentRoute)}</span>` : ''}${emptyMsg}</td></tr>`}</tbody></table></div>`;
+}
+
+// each figure of a "people" list carries its column title, which the phone shows above it
+function titleCells(t) {
+  const heads = [...t.tHead.rows[0].cells].map(c => c.textContent);
+  for (const row of t.tBodies[0].rows) { let at = 0; for (const c of row.cells) { if (heads[at] && at) c.dataset.l = heads[at]; at += c.colSpan; } }
 }
 
 /* ================================================================
    DASHBOARD
    ================================================================ */
+
+/* a slice of a spending pie opens the entries behind it, in the same dates */
+function openSpending(name, period) {
+  if (name === 'Helper bonus' || name === 'Salaries') {
+    Object.assign(UI.helperPeriod, period);
+    location.hash = 'helpers';
+    return;
+  }
+  UI.expFilter = { cat: name, paidBy: '', vendor: '', q: '' };
+  Object.assign(UI.expPeriod, period);
+  location.hash = 'expenses';
+}
 
 function pageDashboard() {
   const t = today(), ym = thisMonth();
@@ -1054,83 +1104,109 @@ function pageDashboard() {
   const goDaily = () => { UI.date = t; location.hash = 'daily'; };
   const names = list => list.slice(0, 3).join(', ') + (list.length > 3 ? ` +${list.length - 3} more` : '');
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const costsOf = x => x.expenses + x.bonus + x.salary;
 
-  /* --- today: the one big number, then where the money came from and went --- */
-  const costs = d.expenses + d.bonus + d.salary;
+  /* --- today: the one big number with the week behind it, then where the money came from and where it went.
+         The card is lit green in profit, red in a loss, and violet while nothing is entered --- */
   const margin = d.business > 0 ? Math.round(d.net / d.business * 100) : null;
-  const seg = (parts, total) => parts.filter(p => p[1] > 0)
-    .map(([, v, c]) => `<i style="width:${(v / total * 100).toFixed(2)}%;background:${c}"></i>`).join('');
-  const legend = parts => parts.filter(p => p[1] > 0).map(([l, v, c]) => `<span style="--c:${c}">${l} ${money(v)}</span>`).join('');
-  const income = [['Cash', d.cash, '#0f766e'], ['Online', d.online, '#14b8a6'], ['Udhaar collected', d.creditRecv, '#f59e0b']];
-  const spent = [['Expenses', d.expenses, '#c2410c'], ['Helper bonus', d.bonus, '#fdba74'], ['Salaries', d.salary, '#9a3412']];
-  const scale = Math.max(d.business, costs);
-  const flow = scale > 0 ? `<div class="flow" aria-hidden="true">
-      ${d.business > 0 ? `<div class="flow-bar" style="width:${(d.business / scale * 100).toFixed(2)}%">${seg(income, d.business)}</div>
-      <div class="flow-legend">${legend(income)}</div>` : ''}
-      ${costs > 0 ? `<div class="flow-bar" style="margin-top:10px;width:${(costs / scale * 100).toFixed(2)}%">${seg(spent, costs)}</div>
-      <div class="flow-legend">${legend(spent)}</div>` : ''}
-    </div>` : `<p class="hero-sub">Nothing entered for today yet.</p>`;
+  const dot = k => `<i class="d k-${k}"></i>`;
+  const part = (kind, label, value, lines, id = '') => `<div ${id ? `data-testid="${id}"` : ''}><div class="label">${kind ? dot(kind) : ''}${label}</div>
+      <div class="value ${value < 0 ? 'neg' : ''}" data-roll="today ${label}">${money(value)}</div>
+      <div class="sub">${lines.filter(x => x[1]).map(([l, v, k]) => `<span>${k ? dot(k) : ''}${l} ${money(v)}</span>`).join('')}</div></div>`;
+  const nothing = !d.business && !costsOf(d) && !d.withdrawn && !d.toFund;
+  const lastDays = periodPoints(addDays(t, -6), t, 'day').map(p => ({ ...p, short: new Date(p.date + 'T00:00').toLocaleDateString('en-IN', { weekday: 'short' }) }));
+  const todayCard = `<section class="card today lit ${nothing ? 'none' : d.net < 0 ? 'bad' : 'good'}" data-light="today" aria-label="Today">
+      <div class="today-top">
+        <div>
+          <div class="eyebrow">Net profit today</div>
+          <div class="today-num"><span class="num" data-testid="today-net" data-roll="today net">${bigMoney(d.net)}</span>${
+            margin != null ? `<span class="margin ${d.net < 0 ? 'bad' : ''}">${margin}% margin</span>` : nothing ? '<span class="margin none">Nothing entered yet</span>' : ''}</div>
+        </div>
+        ${lastDays.some(p => p.values[0]) ? `<div class="today-week">${Viz.line(lastDays, [{ name: 'Net profit', color: 'var(--spark)' }], { key: 'today-week', height: 92, name: 'net profit of the last 7 days', start: startOf(lastDays), end: endOf(lastDays), bare: true })}</div>` : ''}
+      </div>
+      <div>
+        ${flowBar(d, 'today')}
+        <div class="today-strip">
+          ${part('', 'Business', d.business, [['Cash', d.cash], ['Online', d.online], ['Udhaar paid back', d.creditRecv]], 'today-business')}
+          ${part('costs', 'Costs', costsOf(d), [['Expenses', d.expenses], ['Helper bonus', d.bonus], ['Salaries', d.salary]])}
+          ${part('owners', 'Owners took', d.withdrawn, [['Emergency fund', d.toFund, 'fund']], 'today-owners')}
+          ${part('left', 'Left in the business', d.left, [], 'today-left')}
+        </div>
+        ${d.credit ? `<div class="today-note">Udhaar given today ${money(d.credit)}, counted when it is paid back</div>` : ''}
+      </div>
+    </section>`;
 
+  const tile = (hue, pic, title, sub, fn) => `<button type="button" class="h-${hue}" ${act(fn)}><span class="tile">${icon(pic)}</span><span><b>${title}</b><small>${sub}</small></span></button>`;
   const quick = `<div class="quick">
-      <button ${act(goDaily)}><b>Today's entry</b><small>${saleToday ? 'Sales ✓' : 'Sales not entered'} · ${plural(expsToday, 'expense')}</small></button>
-      <button class="ghost" ${act(() => bulkExpenseModal({ date: t }))}><b>+ Add expense</b><small>${isApp ? 'With bill photo' : '<span class="kbd-hint">Ctrl+E · </span>With bill photo'}</small></button>
-      <button class="ghost" ${act(() => { location.hash = 'credit'; })}><b>Credit payment</b><small>${owing.length ? `${plural(owing.length, 'customer')} owe` : 'Nobody owes'}</small></button>
-      <button class="ghost" ${act(() => { location.hash = 'vendors'; })}><b>Pay a vendor</b><small>${vendorList.length ? `${plural(vendorList.length, 'vendor')} pending` : 'All paid'}</small></button>
+      ${tile('blue', 'daily', "Today's entry", nothing ? 'Nothing entered yet' : `${saleToday ? 'Sales entered' : 'No sales yet'} · ${plural(expsToday, 'expense')}`, goDaily)}
+      ${tile('coral', 'plus', 'Add expense', isApp ? 'With bill photo' : '<span class="kbd-hint">Ctrl+E · </span>With bill photo', () => bulkExpenseModal({ date: t }))}
+      ${tile('pink', 'credit', 'Credit payment', owing.length ? `${plural(owing.length, 'customer')} ${owing.length === 1 ? 'owes' : 'owe'}` : 'Nobody owes', () => { location.hash = 'credit'; })}
+      ${tile('orange', 'vendors', 'Pay a vendor', vendorList.length ? `${plural(vendorList.length, 'vendor')} pending` : 'All paid', () => { location.hash = 'vendors'; })}
+    </div>`;
+
+  /* --- line graph and pie, both for the period picked in one switch --- */
+  const span = UI.dash, byMonth = span === '12m';
+  const from = byMonth ? addMonths(ym, -11) + '-01' : addDays(t, span === '7d' ? -6 : -29);
+  const pts = periodPoints(from, t, byMonth ? 'month' : 'day'), c = figures(from, t);
+  const best = pts.reduce((a, p) => (p.values[0] > a.values[0] ? p : a));
+  const spanTab = (k, label) => `<button type="button" class="${span === k ? 'on' : ''}" aria-pressed="${span === k}" ${act(() => { UI.dash = k; render(); })}>${label}</button>`;
+  const charts = `<div class="section-head">
+      <h2>Profit and spending</h2>
+      <div class="tabs" role="group" aria-label="Charts show the last">${spanTab('7d', '7 days')}${spanTab('30d', '30 days')}${spanTab('12m', '12 months')}</div>
+    </div>
+    <div class="charts">
+      <section class="card" aria-label="Net profit">
+        <div class="chart-head"><div><div class="label">Net profit</div><div class="value ${c.net < 0 ? 'bad' : ''}" data-roll="chart net">${bigMoney(c.net)}</div></div>
+          <div class="sub">from ${money(c.business)} of business${best.values[0] > 0 ? `<br>Best ${byMonth ? 'month' : 'day'}: ${byMonth ? best.short : shortDate(best.date)}, ${money(best.values[0])}` : ''}</div></div>
+        ${Viz.line(pts, [{ name: 'Net profit', signed: true }], { key: 'dash-net', height: 236, name: 'net profit', start: startOf(pts), end: endOf(pts),
+          tip: p => [['Business', p.f.business], ['Costs', costsOf(p.f)]] })}
+      </section>
+      <section class="card" aria-label="Where the money went"><h2>Where the money went</h2>
+        ${Viz.pie(pieParts(spending(c), name => openSpending(name, { mode: 'custom', from, to: t })), { key: 'dash-spend', caption: 'spent', empty: 'No spending in these days' })}
+      </section>
     </div>`;
 
   /* --- one list of everything that needs doing --- */
   const todo = [];
-  const item = (tone, what, sub, amt, label, fn) => todo.push(`<li><span class="dot" style="--c:var(--${tone})"></span>
-      <span class="what">${what}${sub ? `<small>${sub}</small>` : ''}</span>${amt ? `<span class="amt ${tone === 'bad' ? 'neg' : ''}">${amt}</span>` : ''}
-      <button class="link go" ${act(fn)}>${label} →</button></li>`);
-  if (!S.owners.length) item('warn', 'Set up the canteen', 'Add owners and their profit share %, then helpers, vendors and menu items', '', 'Start', () => { location.hash = 'owners'; });
-  if (!saleToday) item('warn', "Today's sales are not entered yet", '', '', 'Enter now', goDaily);
-  for (const l of licenseAlerts()) item(l.days < 0 ? 'bad' : 'warn', `${/licen[cs]e/i.test(l.desc) ? '' : 'License: '}${esc(l.desc)} ${l.days < 0 ? 'has expired' : l.days === 0 ? 'expires today' : `expires in ${plural(l.days, 'day')}`}`,
+  const item = (pic, hue, what, sub, amt, label, fn) => todo.push(`<li><span class="mark h-${hue}">${icon(pic)}</span>
+      <span class="what">${what}${sub ? `<small>${sub}</small>` : ''}</span>${amt ? `<span class="amt">${amt}</span>` : ''}
+      <button class="link go" ${act(fn)}>${label}${icon('right')}</button></li>`);
+  if (!S.owners.length) item('settings', 'indigo', 'Set up the canteen', 'Add owners and their profit share %, then helpers, vendors and menu items', '', 'Start', () => { location.hash = 'owners'; });
+  if (!saleToday) item('daily', 'blue', "Today's sales are not entered yet", '', '', 'Enter now', goDaily);
+  for (const l of licenseAlerts()) item('file', l.days < 0 ? 'coral' : 'amber', `${/licen[cs]e/i.test(l.desc) ? '' : 'License: '}${esc(l.desc)} ${l.days < 0 ? 'has expired' : l.days === 0 ? 'expires today' : `expires in ${plural(l.days, 'day')}`}`,
     `Valid till ${fmtDate(l.validTill)}`, '', 'Renew', () => expenseModal(null, { category: 'License Renewal' }));
-  if (vendorPending > 0) item('bad', 'Pending to vendors', esc(names(vendorList.map(x => x.v.name))), money(vendorPending), 'Pay', () => { location.hash = 'vendors'; });
-  if (creditPending > 0) item('warn', 'Customer credit to collect', `${plural(owing.length, 'customer')} · ${esc(names(owing.map(x => x.c.name)))}`, money(creditPending), 'View', () => { location.hash = 'credit'; });
-  if (ownerUnpaid > 0) item('warn', 'Owed to owners (paid from pocket)', '', money(ownerUnpaid), 'View', () => { location.hash = 'owners'; });
-  if (helperDue > 0) item('warn', 'Helper salary due this month', plural(dueHelpers.length, 'helper'), money(helperDue), 'View', () => { location.hash = 'helpers'; });
+  if (vendorPending > 0) item('vendors', 'orange', 'Pending to vendors', esc(names(vendorList.map(x => x.v.name))), money(vendorPending), 'Pay', () => { location.hash = 'vendors'; });
+  if (creditPending > 0) item('credit', 'pink', 'Customer credit to collect', `${plural(owing.length, 'customer')} · ${esc(names(owing.map(x => x.c.name)))}`, money(creditPending), 'View', () => { location.hash = 'credit'; });
+  if (ownerUnpaid > 0) item('owners', 'violet', 'Owed to owners (paid from pocket)', '', money(ownerUnpaid), 'View', () => { location.hash = 'owners'; });
+  if (helperDue > 0) item('helpers', 'sky', 'Helper salary due this month', plural(dueHelpers.length, 'helper'), money(helperDue), 'View', () => { location.hash = 'helpers'; });
   const hasData = S.sales.length + S.expenses.length > 0;
   const lb = S.settings.lastBackup;
   const backupDays = lb ? Math.floor((Date.now() - new Date(lb)) / 864e5) : null;
-  if (hasData && (backupDays == null || backupDays > 7)) item('warn', lb ? `No backup for ${backupDays} days` : 'No backup taken yet', '', '', 'Back up', () => { location.hash = 'settings'; });
+  if (hasData && (backupDays == null || backupDays > 7)) item('cloud', 'slate', lb ? `No backup for ${backupDays} days` : 'No backup taken yet', '', '', 'Back up', () => { location.hash = 'settings'; });
 
-  /* --- week and month in three numbers each --- */
+  /* --- week and month in a few numbers each --- */
   const ws = weekStart(t);
   const w = figures(ws, t);
-  const periodCard = (title, x, onOpen) => `<div class="card"><h2>${title}<span class="spacer"></span>
-      <button class="sm ghost" ${act(onOpen)}>Details</button></h2>
+  const periodCard = (key, title, x, onOpen) => {
+    const line = (kind, label, v, tone, sub) => `<div><div class="label">${kind ? dot(kind) : ''}${label}</div><div class="value ${tone}">${money(v)}</div><div class="sub">${sub}</div></div>`;
+    return `<div class="card"><h2>${title}<span class="spacer"></span><button class="sm ghost" ${act(onOpen)}>Details</button></h2>
+    ${flowBar(x, key)}
     <div class="period">
-      <div><div class="label">Business</div><div class="value">${money(x.business)}</div><div class="sub">${plural(x.days, "day")} entered</div></div>
-      <div><div class="label">All costs</div><div class="value">${money(x.expenses + x.bonus + x.salary)}</div><div class="sub">incl. salaries ${money(x.salary)}</div></div>
-      <div><div class="label">Net profit</div><div class="value ${x.net >= 0 ? 'good' : 'bad'}">${money(x.net)}</div><div class="sub">before owners' cut</div></div>
-      <div><div class="label">Left after owners</div><div class="value ${x.left >= 0 ? '' : 'bad'}">${money(x.left)}</div><div class="sub">Owners took ${money(x.withdrawn)}${x.toFund ? ` · fund ${money(x.toFund)}` : ''}</div></div>
+      ${line('', 'Business', x.business, '', `${plural(x.days, 'day')} entered`)}
+      ${line('costs', 'All costs', costsOf(x), '', `incl. salaries ${money(x.salary)}`)}
+      ${line('', 'Net profit', x.net, x.net >= 0 ? 'good' : 'bad', "before owners' cut")}
+      ${line('left', 'Left after owners', x.left, x.left >= 0 ? '' : 'bad', `${dot('owners')}Owners took ${money(x.withdrawn)}${x.toFund ? ` · ${dot('fund')}fund ${money(x.toFund)}` : ''}`)}
     </div></div>`;
-  const pts = periodPoints(addDays(t, -29), t, 'day');
+  };
 
-  return `<div class="card">
-    <div class="hero">
-      <div class="hero-main">
-        <div class="eyebrow">Today · ${fmtDay(t)} · net profit so far</div>
-        <div class="hero-num ${d.net >= 0 ? 'good' : 'bad'}" data-testid="today-net">${money(d.net)}</div>
-        <div class="hero-sub" data-testid="today-sub">Business <b>${money(d.business)}</b> − costs <b>${money(costs)}</b>${margin != null ? ` · ${margin}% margin` : ''}</div>
-        <div class="hero-sub" data-testid="today-left">Owners took <b>${money(d.withdrawn)}</b>${d.toFund ? ` · fund ${money(d.toFund)}` : ''} · <b class="${d.left < 0 ? 'neg' : ''}">${money(d.left)}</b> left in the business</div>
-        ${d.credit ? `<div class="hero-sub muted">Udhaar given today ${money(d.credit)} – not counted until it is paid back</div>` : ''}
-        ${flow}
-      </div>
-      ${quick}
-    </div></div>
-  <div class="grid g2">
+  return `<div class="lead">${todayCard}${quick}</div>
+  ${charts}
+  <div class="trio">
     <div class="card"><h2>Needs attention</h2>
-      ${todo.length ? `<ul class="todo">${todo.join('')}</ul>` : '<div class="empty">All clear ✓ Nothing needs doing right now.</div>'}</div>
-    <div>
-      ${periodCard(`This week · from ${shortDate(ws)}`, w, () => { UI.rep.mode = 'week'; UI.rep.week = t; location.hash = 'reports'; })}
-      ${periodCard(`This month · ${monthName(ym)}`, m, () => { UI.rep.mode = 'month'; UI.month = ym; location.hash = 'reports'; })}
-    </div>
-  </div>
-  <div class="card"><h2>Net profit – last 30 days<span class="spacer"></span><a href="#reports" class="btn ghost sm">Full reports</a></h2>
-    ${lineChart(pts, [{ name: 'Net profit', signed: true }])}</div>`;
+      ${todo.length ? `<ul class="todo">${todo.join('')}</ul>` : `<div class="empty all-clear">${icon('check')}All clear. Nothing needs doing right now.</div>`}</div>
+    ${periodCard('week', `This week · from ${shortDate(ws)}`, w, () => { UI.rep.mode = 'week'; UI.rep.week = t; location.hash = 'reports'; })}
+    ${periodCard('month', `This month · ${monthName(ym).split(' ')[0]}`, m, () => { UI.rep.mode = 'month'; UI.month = ym; location.hash = 'reports'; })}
+  </div>`;
 }
 
 function licenseAlerts() {
@@ -1154,18 +1230,18 @@ function licenseAlerts() {
 function pageDaily() {
   const date = UI.date;
   const go = d => { UI.date = d; render(); };
-  setTools(`<button class="ghost" title="Previous day (Alt + ←)" ${act(() => go(addDays(date, -1)))}>‹ Prev</button>
-    <input type="date" aria-label="Day" value="${date}" style="width:160px" ${onChange(el => el.value && go(el.value))}>
-    <button class="ghost" title="Next day (Alt + →)" ${act(() => go(addDays(date, 1)))}>Next ›</button>
+  setTools(`<button class="ghost day-btn" aria-label="Previous day" title="Previous day (Alt + ←)" ${act(() => go(addDays(date, -1)))}>${icon('left')}<span class="word">Prev</span></button>
+    <input type="date" aria-label="Day" value="${date}" class="when" ${onChange(el => el.value && go(el.value))}>
+    <button class="ghost day-btn" aria-label="Next day" title="Next day (Alt + →)" ${act(() => go(addDays(date, 1)))}><span class="word">Next</span>${icon('right', 'r')}</button>
     ${date !== today() ? `<button class="ghost" ${act(() => go(today()))}>Today</button>` : ''}
-    <button class="ghost" title="Entered on the wrong day? Move this day's entries to another date" ${act(() => moveDayModal(date))}>⇄ Move day…</button>`);
+    <button class="ghost" aria-label="Move day" title="Entered on the wrong day? Move this day's entries to another date" ${act(() => moveDayModal(date))}>${icon('move')}<span>Move<span class="word"> day</span>…</span></button>`);
 
   const sale = S.sales.find(s => s.date === date) || {};
   const f = dayFigures(date);
 
   // sales form
   const saleFields = [
-    { name: 'cash', label: 'Cash received from customers', type: 'money', value: sale.cash || '', enterNext: true },
+    { name: 'cash', label: 'Cash received', type: 'money', value: sale.cash || '', enterNext: true },
     { name: 'online', label: 'Online / UPI received', type: 'money', value: sale.online || '' },
     { name: 'note', label: 'Note', value: sale.note || '', cls: 'wide' }
   ];
@@ -1206,7 +1282,7 @@ function pageDaily() {
         // price changes daily: ask today's price, filled in with the last one used
         const r = itemRateOn(it, date), saved = r.from === date;
         return `<div class="item-cell daily ${qtyOf(it.id) ? 'has' : ''}">
-        <span class="nm">${esc(it.name)}<small>${saved ? "today's price" : r.from ? `last ${fmtDate(r.from)}` : 'menu price'} · changes daily</small></span>
+        <span class="nm">${esc(it.name)}<small>${saved ? "today's price" : r.from ? `last ${fmtDate(r.from)}` : 'menu price'}</small></span>
         <input type="number" min="0" step="any" inputmode="decimal" name="q_${it.id}" value="${qtyOf(it.id)}" placeholder="Qty" aria-label="${esc(it.name)} quantity" data-enter-next>
         <span class="rate"><span aria-hidden="true">₹</span><input type="number" min="0" step="any" inputmode="decimal" name="p_${it.id}" value="${r.rate || ''}" placeholder="Price"
           aria-label="${esc(it.name)} price today" title="Price today" ${last ? '' : 'data-enter-next'}></span></div>`;
@@ -1217,12 +1293,12 @@ function pageDaily() {
     : `<div class="empty">Add your menu items on the <a href="#items">Item Sales</a> page first.</div>`;
 
   // expenses of the day
-  const exps = S.expenses.filter(e => e.date === date);
-  const expRows = exps.map(e => `<tr>
-    <td>${esc(e.category)}${e.vendorId ? `<br><span class="pill accent">${esc(nameOf(S.vendors, e.vendorId))}</span>` : ''}</td>
-    <td>${esc(e.desc)}${fileChips(e.files)}</td><td>${esc(paidByLabel(e.paidBy))}</td>
+  const exps = S.expenses.filter(e => e.date === date), catDot = catDots();
+  const expRows = exps.map(e => `<tr data-k="${e.id}">
+    <td class="c-cat">${catDot(e.category)}${esc(e.category)}${e.vendorId ? `<br><span class="pill accent">${esc(nameOf(S.vendors, e.vendorId))}</span>` : ''}</td>
+    <td class="c-what">${esc(e.desc)}${fileChips(e.files)}</td>${paidCell(e)}
     <td class="num">${money(e.amount)}${e.amountCalc ? `<br><small class="muted" title="How the amount was added up">${esc(prettySum(e.amountCalc))}</small>` : ''}</td>
-    <td class="num"><button class="link" ${act(() => expenseModal(e))}>Edit</button><button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteExpense(e))}>✕</button></td></tr>`);
+    <td class="num"><button class="link" ${act(() => expenseModal(e))}>Edit</button><button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteExpense(e))}>${icon('x')}</button></td></tr>`);
   if (exps.length) expRows.push(`<tr class="total"><td colspan="3">Total</td><td class="num">${money(f.expenses)}</td><td></td></tr>`);
 
   // helper bonuses
@@ -1242,8 +1318,8 @@ function pageDaily() {
     for (const helperId of ids) S.helperTx.push({ id: uid(), date, type: 'bonus', month: date.slice(0, 7), ...d, helperId });
     await save();
   }, 'bonus') : `<div class="empty">Add helpers on the <a href="#helpers">Helpers</a> page.</div>`;
-  const bonusRows = bonuses.map(b => `<tr><td>${esc(nameOf(S.helpers, b.helperId))}</td><td>${esc(b.note)}</td>
-    <td class="num">${money(b.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(b, 'helper'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this bonus', () => { S.helperTx = S.helperTx.filter(x => x !== b); }))}>✕</button></td></tr>`);
+  const bonusRows = bonuses.map(b => `<tr data-k="${b.id}"><td>${face(S.helpers, b.helperId, 's')}${esc(nameOf(S.helpers, b.helperId))}</td><td>${esc(b.note)}</td>
+    <td class="num">${money(b.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(b, 'helper'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this bonus', () => { S.helperTx = S.helperTx.filter(x => x !== b); }))}>${icon('x')}</button></td></tr>`);
 
   // owner withdrawals
   const wds = S.ownerTx.filter(t => t.date === date && t.type === 'withdraw');
@@ -1262,14 +1338,14 @@ function pageDaily() {
     S.ownerTx.push({ id: uid(), date, type: 'withdraw', month: date.slice(0, 7), ...d });
     await save();
   }, 'withdraw') : `<div class="empty">Add owners on the <a href="#owners">Owners</a> page.</div>`;
-  const wdRows = wds.map(w => `<tr><td>${esc(nameOf(S.owners, w.ownerId))}</td><td>${esc(w.note)}</td>
-    <td class="num">${money(w.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(w, 'owner'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.ownerTx = S.ownerTx.filter(x => x !== w); }))}>✕</button></td></tr>`);
+  const wdRows = wds.map(w => `<tr data-k="${w.id}"><td>${face(S.owners, w.ownerId, 's')}${esc(nameOf(S.owners, w.ownerId))}</td><td>${esc(w.note)}</td>
+    <td class="num">${money(w.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(w, 'owner'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.ownerTx = S.ownerTx.filter(x => x !== w); }))}>${icon('x')}</button></td></tr>`);
 
   // emergency fund: the usual amount is filled in
   const fundToday = S.fundTx.filter(t => t.date === date && t.type === 'in');
   const lastFund = S.fundTx.filter(t => t.type === 'in' && t.date <= date).sort(byDateDesc)[0];
   const fundForm = inlineForm([
-    { name: 'amount', label: 'Put in emergency fund', type: 'money', required: true, cls: 'small', value: fundToday.length ? '' : (lastFund ? lastFund.amount : '') },
+    { name: 'amount', label: 'Put in emergency fund', type: 'money', required: true, value: fundToday.length ? '' : (lastFund ? lastFund.amount : '') },
     { name: 'note', label: 'Note' }
   ], 'Add', async d => {
     if (!d.amount) return false;
@@ -1277,8 +1353,8 @@ function pageDaily() {
     await save();
   }, 'fund');
   formFlow.fund = { resume: () => goTo('form[data-form=credit] [name=customerId]') };
-  const fundRows = fundToday.map(t => `<tr><td>Emergency fund</td><td>${esc(t.note)}</td><td class="num">${money(t.amount)}</td>
-    <td class="num" style="white-space:nowrap"><button class="link" ${act(() => fundTxModal(t.type, t))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this fund entry', () => { S.fundTx = S.fundTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
+  const fundRows = fundToday.map(t => `<tr data-k="${t.id}"><td>Emergency fund</td><td>${esc(t.note)}</td><td class="num">${money(t.amount)}</td>
+    <td class="num" style="white-space:nowrap"><button class="link" ${act(() => fundTxModal(t.type, t))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this fund entry', () => { S.fundTx = S.fundTx.filter(x => x !== t); }))}>${icon('x')}</button></td></tr>`);
 
   // customer credit
   const ctx = S.creditTx.filter(t => t.date === date && !t.opening);
@@ -1295,15 +1371,16 @@ function pageDaily() {
   }, 'credit') : `<div class="empty">Add regular customers on the <a href="#credit">Customer Credit</a> page.</div>`;
   // after adding, start the next entry at the customer box
   formFlow.credit = { resume: form => form.elements.customerId.focus() };
-  const creditRows = ctx.map(t => `<tr><td>${esc(nameOf(S.customers, t.customerId))}</td>
+  const creditRows = ctx.map(t => `<tr data-k="${t.id}"><td>${face(S.customers, t.customerId, 's')}${esc(nameOf(S.customers, t.customerId))}</td>
     <td>${t.type === 'credit' ? '<span class="pill bad">Credit</span>' : `<span class="pill good">Paid (${t.mode})</span>`} ${esc(t.note)}</td>
     <td class="num">${money(t.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => creditTxModal(t.customerId, t.type, null, t))}>Edit</button>
-      <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.creditTx = S.creditTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
+      <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.creditTx = S.creditTx.filter(x => x !== t); }))}>${icon('x')}</button></td></tr>`);
 
   const kept = f.left;
 
   /* progress strip: which parts of the day are filled in, and the next one to do */
   const totalQty = sum(dayItems, x => x.qty);
+  const hue = { sales: 'blue', items: 'teal', expenses: 'coral', bonus: 'sky', withdraw: 'violet', credit: 'pink' };
   const steps = [
     { k: 'sales', n: 1, label: 'Sales', done: !!sale.date, info: sale.date ? money(f.cash + f.online) : '' },
     { k: 'items', n: 2, label: 'Items', done: dayItems.length > 0, info: dayItems.length ? String(totalQty) : '', skip: !S.items.length },
@@ -1317,11 +1394,11 @@ function pageDaily() {
   for (const x of steps) st[x.k] = x;
   const jump = k => goTo(`#step-${k} :is(input:not([type=file]), select, button)`);
   const strip = `<nav class="steps no-print" aria-label="Sections of the day">${steps.map(x =>
-    `<button type="button" class="step ${x.done ? 'done' : x === next ? 'now' : ''}" ${x === next ? 'aria-current="step"' : ''} ${act(() => jump(x.k))}>
-      <span class="n" aria-hidden="true">${x.done ? '✓' : x.n}</span>${x.label}${x.done ? '<span class="sr-only"> (done)</span>' : ''}${x.info ? ` <small>${x.info}</small>` : ''}</button>`).join('')}</nav>`;
+    `<button type="button" class="step ${x.done ? 'done' : x === next ? 'now' : ''}" data-step="${date} ${x.k}" ${x === next ? 'aria-current="step"' : ''} ${act(() => jump(x.k))}>
+      <span class="n h-${hue[x.k]}" aria-hidden="true">${x.done ? icon('check') : x.n}</span>${x.label}${x.done ? '<span class="sr-only"> (done)</span>' : ''}${x.info ? ` <small>${x.info}</small>` : ''}</button>`).join('')}</nav>`;
   const head = (k, title, tools = '') => {
     const x = st[k];
-    return `<h2><span class="n ${x.done ? 'done' : ''}" aria-hidden="true" ${x === next ? 'style="background:var(--accent);color:#fff"' : ''}>${x.done ? '✓' : x.n}</span>${title}${tools}</h2>`;
+    return `<h2><span class="n h-${hue[k]} ${x.done ? 'done' : x === next ? 'now' : ''}" aria-hidden="true">${x.done ? icon('check') : x.n}</span>${title}${tools}</h2>`;
   };
   const card = (k, inner) => `<div class="card ${st[k] === next ? 'now' : ''}" id="step-${k}">${inner}</div>`;
   const copy = () => copyText(daySummaryText(date, f));
@@ -1330,44 +1407,46 @@ function pageDaily() {
   <div class="grid g2">
     <div>
       ${card('sales', `${head('sales', 'Sales of the day')}
-        <p class="hint">Enter only today's sales. Money received from credit customers paying old dues goes in Credit (6).</p>
+        <p class="hint">Only this day's own sales. Old dues paid back go under Customer credit.</p>
         ${saleForm}`)}
       ${card('items', `${head('items', 'Items sold')}${itemsCard}`)}
       ${card('expenses', `${head('expenses', 'Expenses', `<span class="spacer"></span>
         <button class="sm" ${act(() => expenseModal(null, { date }))}>+ Add expense / bill</button>`)}
-        ${table(['Category', 'Details', 'Paid from', { t: 'Amount', cls: 'num' }, ''], expRows, 'No expenses for this day')}`)}
+        ${table(['Category', 'Details', 'Paid from', { t: 'Amount', cls: 'num' }, ''], expRows, 'No expenses for this day', 'entries')}`)}
     </div>
     <div>
       <div class="card summary" id="daySummary">
-        <div class="summary-head"><span><span class="muted" style="font-size:12px">Net profit · ${fmtDate(date)}</span><br>
-          <span class="hero-num ${f.net >= 0 ? 'good' : 'bad'}">${money(f.net)}</span></span>
-          <button class="sm ghost" title="Copy as text to paste in WhatsApp" ${act(copy)}>⧉ Copy for WhatsApp</button></div>
+        <div class="summary-head lit ${!f.business && !f.expenses && !f.bonus && !f.salary && !f.withdrawn && !f.toFund ? 'none' : f.net < 0 ? 'bad' : 'good'}" data-light="day ${date}">
+          <div><div><div class="label">Net profit · ${fmtDate(date)}</div>
+            <div class="hero-num" data-roll="net ${date}">${bigMoney(f.net)}</div></div>
+            <button class="sm ghost" title="Copy as text to paste in WhatsApp" ${act(copy)}>${icon('copy')}Copy for WhatsApp</button></div>
+          ${flowBar(f, 'day ' + date)}</div>
         <div class="split"><span>Cash sales</span><b>${money(f.cash)}</b></div>
         <div class="split"><span>Online sales</span><b>${money(f.online)}</b></div>
         ${f.creditRecv ? `<div class="split"><span>Udhaar collected</span><b>${money(f.creditRecv)}</b></div>` : ''}
-        <div class="split"><span><b>Total business</b></span><b>${money(f.business)}</b></div>
-        <div class="split"><span>− Expenses</span><span>${money(f.expenses)}</span></div>
-        <div class="split"><span>− Helper bonuses</span><span>${money(f.bonus)}</span></div>
-        ${f.salary ? `<div class="split"><span>− Salaries paid today</span><span>${money(f.salary)}</span></div>` : ''}
-        <div class="split"><span>− Taken by owners today</span><span>${money(f.withdrawn)}</span></div>
-        ${f.toFund ? `<div class="split"><span>− Put in emergency fund</span><span>${money(f.toFund)}</span></div>` : ''}
-        <div class="split"><span>Left in business</span><b class="${signCls(kept)}">${money(kept)}</b></div>
+        <div class="split"><span><b>Total business</b></span><b data-roll="business ${date}">${money(f.business)}</b></div>
+        <div class="split"><span><i class="d k-costs"></i>− Expenses</span><span>${money(f.expenses)}</span></div>
+        <div class="split"><span><i class="d k-costs"></i>− Helper bonuses</span><span>${money(f.bonus)}</span></div>
+        ${f.salary ? `<div class="split"><span><i class="d k-costs"></i>− Salaries paid today</span><span>${money(f.salary)}</span></div>` : ''}
+        <div class="split"><span><i class="d k-owners"></i>− Taken by owners today</span><span>${money(f.withdrawn)}</span></div>
+        ${f.toFund ? `<div class="split"><span><i class="d k-fund"></i>− Put in emergency fund</span><span>${money(f.toFund)}</span></div>` : ''}
+        <div class="split"><span><i class="d k-left"></i><b>Left in business</b></span><b class="${kept < 0 ? 'neg' : ''}" data-roll="left ${date}">${money(kept)}</b></div>
         ${f.credit ? `<div class="split muted"><span>Udhaar given today (counted when paid back)</span><span>${money(f.credit)}</span></div>` : ''}
       </div>
       ${card('bonus', `${head('bonus', 'Helper daily bonus')}${bonusForm}
         ${bonuses.length ? table(['Helper', 'Note', { t: 'Amount', cls: 'num' }, ''], bonusRows) : ''}`)}
       ${card('withdraw', `${head('withdraw', 'Amount taken by owners')}${wdForm}
         ${wds.length ? table(['Owner', 'Note', { t: 'Amount', cls: 'num' }, ''], wdRows) : ''}
-        <div style="margin-top:14px">${fundForm}</div>
-        ${fundRows.length ? table(['', 'Note', { t: 'Amount', cls: 'num' }, ''], fundRows) : ''}`)}
+        ${fundForm}
+        ${fundRows.length ? table(['Fund', 'Note', { t: 'Amount', cls: 'num' }, ''], fundRows) : ''}`)}
       ${card('credit', `${head('credit', 'Customer credit')}${creditForm}
         ${ctx.length ? table(['Customer', 'Type', { t: 'Amount', cls: 'num' }, ''], creditRows) : ''}`)}
     </div>
   </div>
   <div class="daybar no-print">
     <button type="button" class="what" ${act(() => document.getElementById('daySummary').scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }))}>
-      <small>Net profit ${date === today() ? 'today' : fmtDate(date)} · tap for summary</small><b class="${signCls(f.net)}">${money(f.net)}</b></button>
-    <button type="button" class="ghost sm" aria-label="Copy day summary for WhatsApp" ${act(copy)}>⧉ Copy</button>
+      <small>Net profit ${date === today() ? 'today' : fmtDate(date)} · tap for summary</small><b class="${signCls(f.net)}" data-roll="bar ${date}">${money(f.net)}</b></button>
+    <button type="button" class="ghost sm" aria-label="Copy day summary for WhatsApp" ${act(copy)}>${icon('copy')}Copy</button>
   </div>`;
 }
 
@@ -1395,7 +1474,7 @@ function dayParts(date) {
 
 function moveDayModal(from) {
   const parts = dayParts(from);
-  if (!parts.length) { toast('Nothing is entered on ' + fmtDate(from)); return; }
+  if (!parts.length) { toast('Nothing is entered on ' + fmtDate(from), 'note'); return; }
   const k = reg(async form => {
     const to = form.elements.to.value;
     const chosen = parts.filter(p => form.elements['p_' + p.key].checked);
@@ -1423,7 +1502,7 @@ function moveDayModal(from) {
           else p.sale.date = to;
         }
       }
-    }, () => { UI.date = to; render(); }, 'Moved');
+    }, () => { UI.date = to; render(); }, 'Moved', () => { UI.date = from; render(); });
   });
   const toSale = d => S.sales.find(s => s.date === d);
   openModal(`<h3>Move entries of ${fmtDate(from)}</h3>
@@ -1561,9 +1640,9 @@ function bulkExpenseModal(preset = {}) {
       <select data-f="vendorId" title="Vendor">${opts(vendorOptions('— No vendor —'), vendor)}</select>
       <input data-f="paidNow" data-money aria-label="Paid now" type="text" inputmode="tel" autocomplete="off" placeholder="${narrow.matches ? 'Paid now: full' : 'Full'}" title="Paid to vendor now – blank = full amount, 0 = on credit" ${vendor ? '' : 'disabled'}>
       <select data-f="paidBy" title="Paid from">${opts(paidByOptions().map(o => ({ value: o.value, label: o.value === 'business' ? 'Business money' : o.label })), r.paidBy || preset.paidBy || 'business')}</select>
-      <label class="file-btn" title="Attach bill photo / PDF" data-icon="📎">📎<input data-f="files" type="file" multiple accept="image/*,application/pdf" hidden></label>
-      ${isApp ? '<label class="file-btn" title="Take a photo of the bill" data-icon="📷">📷<input data-f="files" type="file" accept="image/*" capture="environment" hidden></label>' : ''}
-      <button type="button" class="row-del" aria-label="Remove row" title="Remove row" data-del>✕</button>
+      <label class="file-btn" title="Attach bill photo / PDF">${icon('clip')}<span></span><input data-f="files" type="file" multiple accept="image/*,application/pdf" hidden></label>
+      ${isApp ? `<label class="file-btn" title="Take a photo of the bill">${icon('camera')}<span></span><input data-f="files" type="file" accept="image/*" capture="environment" hidden></label>` : ''}
+      <button type="button" class="row-del" aria-label="Remove row" title="Remove row" data-del>${icon('x')}</button>
       <div class="bulk-extra">License / renewal valid till <input data-f="validTill" aria-label="Valid till" type="date" value="${esc(r.validTill || '')}"></div>
       <div class="bulk-note" data-note aria-live="polite"></div>
     </div>`;
@@ -1631,7 +1710,7 @@ function bulkExpenseModal(preset = {}) {
       <div class="row" style="margin-bottom:12px">
         <div class="field" style="flex:0 0 180px"><label>Date (for all rows)</label><input type="date" name="date" value="${esc(preset.date || today())}" required></div>
         <span style="flex:1"></span>
-        <button type="button" class="ghost" data-copy>↺ Copy last day's expenses</button>
+        <button type="button" class="ghost" data-copy>${icon('again')}Copy last day's expenses</button>
       </div>
       ${frequent.length ? `<div class="quick-add"><span class="muted">Usual:</span>${frequent.map((u, i) =>
         `<button type="button" class="chip" data-usual="${i}" title="${u.withQty ? 'Adds a row – type the quantity in the brackets' : 'Adds a row with the last amount'}">${esc(nameOfUsual(u))}</button>`).join('')}</div>` : ''}
@@ -1670,7 +1749,7 @@ function bulkExpenseModal(preset = {}) {
     if (S.settings.categories.includes(c)) field(row, 'category').value = c;
     row.classList.toggle('license', field(row, 'category').value === LICENSE);
   };
-  field(rowsEl.firstElementChild, 'desc').focus();
+  field(rowsEl.firstElementChild, 'desc').focus({ preventScroll: true });
 
   // amount = quantity × the usual rate; a short note when a typed amount is well off the usual rate
   const note = (row, text, warn) => { const n = row.querySelector('[data-note]'); n.textContent = text || ''; n.classList.toggle('warn', !!warn); };
@@ -1756,7 +1835,7 @@ function bulkExpenseModal(preset = {}) {
     if (f === 'files') {
       const n = e.target.files.length, lbl = e.target.parentElement;
       lbl.classList.toggle('has', n > 0);
-      lbl.firstChild.textContent = lbl.dataset.icon + (n ? n : '');
+      lbl.querySelector('span').textContent = n || '';
       modal.dataset.dirty = '1';
       if (row === rowsEl.lastElementChild && n) addRow();
     }
@@ -1788,7 +1867,7 @@ function bulkExpenseModal(preset = {}) {
   modal.querySelector('[data-copy]').addEventListener('click', () => {
     const date = modal.querySelector('[name=date]').value || today();
     const prev = S.expenses.filter(e => e.date < date).map(e => e.date).sort().pop();
-    if (!prev) { toast('No earlier expenses to copy'); return; }
+    if (!prev) { toast('No earlier expenses to copy', 'note'); return; }
     [...rowsEl.children].forEach(r => { if (isEmpty(r)) r.remove(); });
     for (const e of S.expenses.filter(x => x.date === prev)) {
       const row = addRow({ category: e.category, desc: e.desc, amount: e.amount, vendorId: find(S.vendors, e.vendorId) ? e.vendorId : '', paidBy: e.paidBy });
@@ -1876,18 +1955,19 @@ function pageExpenses() {
 
   const byCat = {};
   for (const e of inR) byCat[e.category] = (byCat[e.category] || 0) + num(e.amount);
-  const catRows = Object.entries(byCat).sort((a, b) => b[1] - a[1]).map(([c, a]) =>
-    `<tr class="clickable" ${act(() => { UI.expFilter.cat = c; render(); })}><td>${esc(c)}</td><td class="num">${money(a)}</td><td class="num muted">${monthTotal ? Math.round(a / monthTotal * 100) : 0}%</td></tr>`);
+  // picking a category in the pie or its list shows only that one; picking it again shows all
+  const pick = c => { UI.expFilter.cat = UI.expFilter.cat === c ? '' : c; render(); };
+  const pie = pieParts(byCat, pick), catDot = catDots(pie);
 
   const sel = (key, opts, label) => `<div class="field"><label>${label}</label><select ${onChange(el => { F[key] = el.value; render(); })}>
     <option value="">All</option>${opts.map(o => `<option value="${esc(o.value)}" ${F[key] === o.value ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>`;
 
-  const rows = list.map(e => `<tr>
-    <td>${fmtDate(e.date)}</td><td>${esc(e.category)}</td>
-    <td>${esc(e.desc)}${e.note ? `<br><small class="muted">${esc(e.note)}</small>` : ''}${e.validTill ? `<br><span class="pill warn">valid till ${fmtDate(e.validTill)}</span>` : ''}${fileChips(e.files)}</td>
-    <td>${e.vendorId ? esc(nameOf(S.vendors, e.vendorId)) : ''}</td><td>${esc(paidByLabel(e.paidBy))}</td>
+  const rows = list.map(e => `<tr data-k="${e.id}">
+    <td class="c-date">${fmtDate(e.date)}</td><td class="c-cat">${catDot(e.category)}${esc(e.category)}</td>
+    <td class="c-what">${esc(e.desc)}${e.note ? `<br><small class="muted">${esc(e.note)}</small>` : ''}${e.validTill ? `<br><span class="pill warn">valid till ${fmtDate(e.validTill)}</span>` : ''}${fileChips(e.files)}</td>
+    <td class="c-who">${e.vendorId ? esc(nameOf(S.vendors, e.vendorId)) : ''}</td>${paidCell(e)}
     <td class="num">${money(e.amount)}${e.amountCalc ? `<br><small class="muted" title="How the amount was added up">${esc(prettySum(e.amountCalc))}</small>` : ''}</td>
-    <td class="num"><button class="link" ${act(() => expenseModal(e))}>Edit</button><button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteExpense(e))}>✕</button></td></tr>`);
+    <td class="num"><button class="link" ${act(() => expenseModal(e))}>Edit</button><button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteExpense(e))}>${icon('x')}</button></td></tr>`);
   if (list.length) rows.push(`<tr class="total"><td colspan="5">Total (${list.length} entries)</td><td class="num">${money(sum(list, e => e.amount))}</td><td></td></tr>`);
 
   return `${periodPicker(UI.expPeriod)}
@@ -1897,7 +1977,7 @@ function pageExpenses() {
       ${stat('License renewals', money(byCat['License Renewal'] || 0))}
       ${stat('Vendor bills', money(sum(inR.filter(e => e.vendorId), e => e.amount)))}
     </div>
-    <div class="grid g3" style="grid-template-columns:2fr 1fr">
+    <div class="grid g-main">
       <div class="card"><h2>${r.title}</h2>
         <div class="row no-print" style="margin-bottom:12px">
           ${sel('cat', catOptions(), 'Category')}
@@ -1906,9 +1986,9 @@ function pageExpenses() {
           <div class="field"><label>Search</label><input type="search" aria-label="Search" autocomplete="off" value="${esc(F.q)}" placeholder="Search details" ${onChange(el => { F.q = el.value.trim(); render(); })}></div>
           ${F.cat || F.paidBy || F.vendor || F.q ? `<button class="ghost" ${act(() => { UI.expFilter = { cat: '', paidBy: '', vendor: '', q: '' }; render(); })}>Clear</button>` : ''}
         </div>
-        ${table(['Date', 'Category', 'Details', 'Vendor', 'Paid from', { t: 'Amount', cls: 'num' }, ''], rows, 'No expenses found')}</div>
+        ${table(['Date', 'Category', 'Details', 'Vendor', 'Paid from', { t: 'Amount', cls: 'num' }, ''], rows, 'No expenses found', 'entries')}</div>
       <div class="card"><h2>By category</h2>
-        ${table(['Category', { t: 'Amount', cls: 'num' }, { t: '%', cls: 'num' }], catRows, 'No expenses')}</div>
+        ${Viz.pie(pie, { key: 'exp-cats', caption: 'spent', empty: 'No expenses in this period', every: Object.entries(byCat), pick, chosen: F.cat, cls: 'stack' })}</div>
     </div>`;
 }
 
@@ -1956,19 +2036,19 @@ function vendorLedger(vid) {
   let bal = 0;
   const rows = entries.map(x => {
     bal += x.kind === 'bill' ? x.amount : -x.amount;
-    const del = x.kind === 'pay' ? `<button class="link del" aria-label="Delete" title="Delete" ${act(() => undoable('payment of ' + money(x.amount), () => { S.vendorPayments = S.vendorPayments.filter(p => p !== x.ref); }, reopen))}>✕</button>` : '';
-    return `<tr><td>${fmtDate(x.date)}</td><td>${x.kind === 'bill' ? '<span class="pill bad">Bill</span>' : '<span class="pill good">Payment</span>'} ${esc(x.text)}${x.kind === 'bill' ? fileChips(x.ref.files) : ''}</td>
+    const del = x.kind === 'pay' ? `<button class="link del" aria-label="Delete" title="Delete" ${act(() => undoable('payment of ' + money(x.amount), () => { S.vendorPayments = S.vendorPayments.filter(p => p !== x.ref); }, reopen))}>${icon('x')}</button>` : '';
+    return `<tr><td class="c-date">${fmtDate(x.date)}</td><td class="c-cat">${x.kind === 'bill' ? '<span class="pill bad">Bill</span>' : '<span class="pill good">Payment</span>'} ${esc(x.text)}${x.kind === 'bill' ? fileChips(x.ref.files) : ''}</td>
       <td class="num">${x.kind === 'bill' ? money(x.amount) : ''}</td><td class="num">${x.kind === 'pay' ? money(x.amount) : ''}</td>
-      <td class="num"><b>${money(bal)}</b></td><td class="num">${del}</td></tr>`;
+      <td class="num c-bal"><b>${money(bal)}</b></td><td class="num">${del}</td></tr>`;
   }).reverse();
   const b = vendorBalance(vid);
-  openModal(`<h3>${esc(v.name)} ${v.phone ? `<span class="muted" style="font-weight:400">· ${esc(v.phone)}</span>` : ''}</h3>
+  openModal(`<h3>${face(S.vendors, vid)}${esc(v.name)} ${v.phone ? `<span class="muted" style="font-weight:400">· ${esc(v.phone)}</span>` : ''}</h3>
     <div class="stats">${stat('Total bills', money(b.billed))}${stat('Total paid', money(b.paid))}${stat('Pending', money(b.pending), b.pending > 0 ? 'bad' : 'good')}</div>
     <div class="row" style="margin-bottom:10px">
       <button ${act(() => vendorPaymentModal(vid, reopen))}>Record payment</button>
       <button class="ghost" ${act(() => expenseModal(null, { vendorId: vid, after: reopen }))}>+ Add bill</button>
       <span class="spacer" style="flex:1"></span><button class="ghost" ${act(closeModal)}>Close</button></div>
-    ${table(['Date', 'Details', { t: 'Bill', cls: 'num' }, { t: 'Paid', cls: 'num' }, { t: 'Balance', cls: 'num' }, ''], rows, 'No bills or payments yet')}`, true);
+    ${table(['Date', 'Details', { t: 'Bill', cls: 'num' }, { t: 'Paid', cls: 'num' }, { t: 'Balance', cls: 'num' }, ''], rows, 'No bills or payments yet', 'entries ledger')}`, true);
 }
 
 function pageVendors() {
@@ -1978,12 +2058,12 @@ function pageVendors() {
     month: sum(S.expenses.filter(e => e.vendorId === v.id && inPeriod(r, e.date)), e => e.amount),
     paidIn: sum(S.vendorPayments.filter(p => p.vendorId === v.id && inPeriod(r, p.date)), p => p.amount) }))
     .sort((a, b) => b.pending - a.pending);
-  const rows = list.map(x => `<tr class="clickable" ${act(() => vendorLedger(x.v.id))}>
-    <td><b>${esc(x.v.name)}</b>${x.v.note ? `<br><small class="muted">${esc(x.v.note)}</small>` : ''}</td><td>${esc(x.v.phone)}</td>
+  const rows = list.map(x => `<tr class="clickable" data-k="${x.v.id}" ${act(() => vendorLedger(x.v.id))}>
+    <td>${who(face(S.vendors, x.v.id), `<b>${esc(x.v.name)}</b>${x.v.note ? `<br><small class="muted">${esc(x.v.note)}</small>` : ''}`)}</td><td>${esc(x.v.phone)}</td>
     <td class="num">${money(x.month)}</td><td class="num">${money(x.paidIn)}</td><td class="num muted">${money(x.billed)}</td><td class="num muted">${money(x.paid)}</td>
     <td class="num"><b class="${x.pending > 0 ? 'neg' : ''}">${money(x.pending)}</b></td>
     <td class="num"><button class="link" ${act((el, ev) => { ev.stopPropagation(); vendorModal(x.v); })}>Edit</button>
-      <button class="link del" aria-label="Delete" title="Delete" ${act((el, ev) => { ev.stopPropagation(); deleteVendor(x.v); })}>✕</button></td></tr>`);
+      <button class="link del" aria-label="Delete" title="Delete" ${act((el, ev) => { ev.stopPropagation(); deleteVendor(x.v); })}>${icon('x')}</button></td></tr>`);
   if (list.length) rows.push(`<tr class="total"><td colspan="2">Total</td><td class="num">${money(sum(list, x => x.month))}</td><td class="num">${money(sum(list, x => x.paidIn))}</td><td class="num">${money(sum(list, x => x.billed))}</td><td class="num">${money(sum(list, x => x.paid))}</td><td class="num">${money(sum(list, x => x.pending))}</td><td></td></tr>`);
   return `${periodPicker(UI.vendorPeriod)}
     <div class="stats">
@@ -1993,7 +2073,7 @@ function pageVendors() {
     </div>
     <div class="card"><h2>All vendors</h2>
     <p class="hint">Click a vendor to see every bill and payment and to record a payment. Add vendor bills from the Expenses page or Daily Entry by choosing the vendor.</p>
-    ${table(['Vendor', 'Phone', { t: 'Bills in period', cls: 'num' }, { t: 'Paid in period', cls: 'num' }, { t: 'All bills', cls: 'num' }, { t: 'All paid', cls: 'num' }, { t: 'Pending', cls: 'num' }, ''], rows, 'No vendors yet – add your first vendor')}</div>`;
+    ${table(['Vendor', 'Phone', { t: 'Bills in period', cls: 'num' }, { t: 'Paid in period', cls: 'num' }, { t: 'All bills', cls: 'num' }, { t: 'All paid', cls: 'num' }, { t: 'Pending', cls: 'num' }, ''], rows, 'No vendors yet – add your first vendor', 'people')}</div>`;
 }
 
 function deleteVendor(v) {
@@ -2078,8 +2158,8 @@ function pageHelpers() {
         <button class="sm ghost" ${act(() => helperTxModal(h, 'bonus'))}>+ Bonus</button>
         <button class="sm" ${act(() => helperTxModal(h, 'salary'))}>Pay</button>
         <button class="link" ${act(() => helperModal(h))}>Edit</button>
-        <button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteHelper(h))}>✕</button></td>`;
-  const who = h => `<td><b>${esc(h.name)}</b><br><small class="muted">${esc(h.phone || '')} ${h.from ? '· since ' + fmtDate(h.from) : ''}${h.till ? ' · left ' + fmtDate(h.till) : ''}</small></td>`;
+        <button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteHelper(h))}>${icon('x')}</button></td>`;
+  const person = h => `<td>${who(face(S.helpers, h.id), `<b>${esc(h.name)}</b><br><small class="muted">${[esc(h.phone || ''), h.from && 'since ' + fmtDate(h.from), h.till && 'left ' + fmtDate(h.till)].filter(Boolean).join(' · ')}</small>`)}</td>`;
   let sheet, tx;
 
   if (P.mode === 'month') {
@@ -2087,7 +2167,7 @@ function pageHelpers() {
     const ym = UI.helperMonth = P.month;
     const rows = S.helpers.map(h => {
       const m = helperMonth(h, ym);
-      return `<tr>${who(h).replace('</b>', helperActiveInMonth(h, ym) ? '</b>' : '</b> <span class="pill">not working this month</span>')}
+      return `<tr data-k="${h.id}">${person(h).replace('</b>', helperActiveInMonth(h, ym) ? '</b>' : '</b> <span class="pill">not working this month</span>')}
         <td class="num">${money(m.salary)}</td><td class="num">${money(m.bonus)}</td><td class="num">${money(m.salary + m.bonus)}</td>
         <td class="num">${money(m.paid)}</td><td class="num"><b class="${m.due > 0 ? 'neg' : ''}">${money(m.due)}</b></td>${actions(h)}</tr>`;
     });
@@ -2095,7 +2175,7 @@ function pageHelpers() {
     if (S.helpers.length) rows.push(`<tr class="total"><td>Total</td><td class="num">${money(sum(ms, m => m.salary))}</td><td class="num">${money(sum(ms, m => m.bonus))}</td><td class="num">${money(sum(ms, m => m.salary + m.bonus))}</td><td class="num">${money(sum(ms, m => m.paid))}</td><td class="num">${money(sum(ms, m => m.due))}</td><td></td></tr>`);
     sheet = `<div class="card"><h2>Salary sheet · ${monthName(ym)}</h2>
       <p class="hint">Bonus is paid daily and added to the day's expenses. Salary and advances are counted against the month you choose when paying. "Due" = monthly salary − paid.</p>
-      ${table(['Helper', { t: 'Monthly salary', cls: 'num' }, { t: 'Bonuses', cls: 'num' }, { t: 'Total earned', cls: 'num' }, { t: 'Salary paid', cls: 'num' }, { t: 'Salary due', cls: 'num' }, ''], rows, 'No helpers yet')}</div>`;
+      ${table(['Helper', { t: 'Monthly salary', cls: 'num' }, { t: 'Bonuses', cls: 'num' }, { t: 'Total earned', cls: 'num' }, { t: 'Salary paid', cls: 'num' }, { t: 'Salary due', cls: 'num' }, ''], rows, 'No helpers yet', 'people')}</div>`;
     tx = S.helperTx.filter(t => t.type === 'bonus' ? t.date.startsWith(ym) : (t.month || t.date.slice(0, 7)) === ym);
   } else {
     // a week or any dates: what each helper was given in those days
@@ -2107,21 +2187,21 @@ function pageHelpers() {
       return { bonus: k('bonus'), salary: k('salary'), advance: k('advance') };
     };
     const gs = S.helpers.map(got);
-    const rows = S.helpers.map((h, i) => `<tr>${who(h)}<td class="num">${money(gs[i].bonus)}</td><td class="num">${money(gs[i].salary)}</td>
+    const rows = S.helpers.map((h, i) => `<tr data-k="${h.id}">${person(h)}<td class="num">${money(gs[i].bonus)}</td><td class="num">${money(gs[i].salary)}</td>
       <td class="num">${money(gs[i].advance)}</td><td class="num"><b>${money(gs[i].bonus + gs[i].salary + gs[i].advance)}</b></td>${actions(h)}</tr>`);
     if (S.helpers.length) rows.push(`<tr class="total"><td>Total</td><td class="num">${money(sum(gs, g => g.bonus))}</td><td class="num">${money(sum(gs, g => g.salary))}</td><td class="num">${money(sum(gs, g => g.advance))}</td><td class="num">${money(sum(gs, g => g.bonus + g.salary + g.advance))}</td><td></td></tr>`);
     sheet = `<div class="card"><h2>Paid to helpers · ${esc(r.title)}</h2>
       <p class="hint">Everything given to each helper in these days. Choose <b>Monthly</b> to see the salary still due for a month.</p>
-      ${table(['Helper', { t: 'Bonuses', cls: 'num' }, { t: 'Salary', cls: 'num' }, { t: 'Advances', cls: 'num' }, { t: 'Total paid', cls: 'num' }, ''], rows, 'No helpers yet')}</div>`;
+      ${table(['Helper', { t: 'Bonuses', cls: 'num' }, { t: 'Salary', cls: 'num' }, { t: 'Advances', cls: 'num' }, { t: 'Total paid', cls: 'num' }, ''], rows, 'No helpers yet', 'people')}</div>`;
     tx = S.helperTx.filter(inR);
   }
 
-  const txRows = tx.sort(byDateDesc).map(t => `<tr><td>${fmtDate(t.date)}</td><td>${esc(nameOf(S.helpers, t.helperId))}</td>
-    <td><span class="pill ${t.type === 'bonus' ? 'accent' : t.type === 'advance' ? 'warn' : 'good'}">${t.type}</span> ${esc(t.note)}</td>
-    <td class="num">${money(t.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(t, 'helper'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.helperTx = S.helperTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
+  const txRows = tx.sort(byDateDesc).map(t => `<tr data-k="${t.id}"><td class="c-date">${fmtDate(t.date)}</td><td class="c-cat">${face(S.helpers, t.helperId, 's')}${esc(nameOf(S.helpers, t.helperId))}</td>
+    <td class="c-what"><span class="pill ${t.type === 'bonus' ? 'accent' : t.type === 'advance' ? 'warn' : 'good'}">${t.type}</span> ${esc(t.note)}</td>
+    <td class="num">${money(t.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(t, 'helper'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.helperTx = S.helperTx.filter(x => x !== t); }))}>${icon('x')}</button></td></tr>`);
   return `${periodPicker(P)}${sheet}
     <div class="card"><h2>Payments &amp; bonuses · ${esc(r.title)}</h2>
-    ${table(['Date', 'Helper', 'Type', { t: 'Amount', cls: 'num' }, ''], txRows, 'No entries in this period')}</div>`;
+    ${table(['Date', 'Helper', 'Type', { t: 'Amount', cls: 'num' }, ''], txRows, 'No entries in this period', 'entries')}</div>`;
 }
 
 function deleteHelper(h) {
@@ -2176,13 +2256,13 @@ function pageOwners() {
   const upto = r.to > today() ? today() : r.to;
   const pf = P.mode === 'month' ? sh.f : figures(r.from, upto < r.from ? r.from : upto);
 
-  const ownerRows = S.owners.map(o => `<tr><td><b>${esc(o.name)}</b></td><td class="num">${num(o.share)}%</td>
-    <td class="num"><button class="link" ${act(() => ownerModal(o))}>Edit</button><button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteOwner(o))}>✕</button></td></tr>`);
+  const ownerRows = S.owners.map(o => `<tr data-k="${o.id}"><td>${who(face(S.owners, o.id), `<b>${esc(o.name)}</b>`)}</td><td class="num">${num(o.share)}%</td>
+    <td class="num"><button class="link" ${act(() => ownerModal(o))}>Edit</button><button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteOwner(o))}>${icon('x')}</button></td></tr>`);
 
   // pocket expenses
   const pocketCards = S.owners.map(o => {
     const p = ownerPocket(o.id);
-    return `<div class="stat"><div class="label">${esc(o.name)} – spent from own pocket</div>
+    return `<div class="stat"><div class="label">${face(S.owners, o.id, 's')}${esc(o.name)} – spent from own pocket</div>
       <div class="value">${money(p.spent)}</div>
       <div class="sub">Repaid ${money(p.repaid)} · <b class="${p.unpaid > 0 ? 'neg' : 'pos'}">Unpaid ${money(p.unpaid)}</b></div>
       <div class="row" style="margin-top:8px"><button class="sm" ${act(() => expenseModal(null, { paidBy: o.id }))}>+ Pocket expense</button>
@@ -2197,31 +2277,31 @@ function pageOwners() {
       ...S.ownerTx.filter(t => t.type === 'reimburse' && t.ownerId === o.id).map(t => ({ date: t.date, o, kind: 'repaid', amount: t.amount, text: t.note || 'Repaid by business', ref: t }))
     ];
   }).sort(byDateDesc).slice(0, 60);
-  const pocketRows = pocketEntries.map(x => `<tr><td>${fmtDate(x.date)}</td><td>${esc(x.o.name)}</td>
-    <td>${x.kind === 'spent' ? '<span class="pill bad">Spent</span>' : '<span class="pill good">Repaid</span>'} ${esc(x.text)}${fileChips(x.files)}</td>
+  const pocketRows = pocketEntries.map(x => `<tr><td class="c-date">${fmtDate(x.date)}</td><td class="c-cat">${face(S.owners, x.o.id, 's')}${esc(x.o.name)}</td>
+    <td class="c-what">${x.kind === 'spent' ? '<span class="pill bad">Spent</span>' : '<span class="pill good">Repaid</span>'} ${esc(x.text)}${fileChips(x.files)}</td>
     <td class="num">${money(x.amount)}</td>
-    <td class="num">${x.ref ? `<button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this repayment', () => { S.ownerTx = S.ownerTx.filter(t => t !== x.ref); }))}>✕</button>` : ''}</td></tr>`);
+    <td class="num">${x.ref ? `<button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this repayment', () => { S.ownerTx = S.ownerTx.filter(t => t !== x.ref); }))}>${icon('x')}</button>` : ''}</td></tr>`);
 
   // drawings & share
   const shareRows = P.mode === 'month'
-    ? sh.rows.map(x => `<tr><td><b>${esc(x.o.name)}</b> <span class="muted">(${num(x.o.share)}%)</span></td>
+    ? sh.rows.map(x => `<tr><td>${who(face(S.owners, x.o.id), `<b>${esc(x.o.name)}</b> <span class="muted">(${num(x.o.share)}%)</span>`)}</td>
       <td class="num">${money(x.drawn)}</td><td class="num">${money(x.share)}</td><td class="num"><b>${money(x.total)}</b></td>
       <td class="num">${money(x.sharePaid)}</td><td class="num"><b class="${x.shareDue > 0 ? 'neg' : ''}">${money(x.shareDue)}</b></td>
       <td class="num"><button class="sm" ${act(() => ownerTxModal('share', x.o.id, { amount: x.shareDue > 0 ? round2(x.shareDue) : '', month: ym }))}>Pay share</button></td></tr>`)
     : S.owners.map(o => {
       const taken = sum(pf.withdrawals.filter(t => t.ownerId === o.id), t => t.amount);
       const share = sum(S.ownerTx.filter(t => t.type === 'share' && t.ownerId === o.id && inPeriod(r, t.date)), t => t.amount);
-      return `<tr><td><b>${esc(o.name)}</b> <span class="muted">(${num(o.share)}%)</span></td>
+      return `<tr><td>${who(face(S.owners, o.id), `<b>${esc(o.name)}</b> <span class="muted">(${num(o.share)}%)</span>`)}</td>
         <td class="num">${money(taken)}</td><td class="num">${money(share)}</td><td class="num"><b>${money(taken + share)}</b></td></tr>`;
     });
 
   const txList = S.ownerTx.filter(t => t.type !== 'reimburse' && (P.mode === 'month' ? (t.type === 'share' ? t.month === ym : t.date.startsWith(ym)) : inPeriod(r, t.date))).sort(byDateDesc);
-  const txRows = txList.map(t => `<tr><td>${fmtDate(t.date)}</td><td>${esc(nameOf(S.owners, t.ownerId))}</td>
-    <td>${t.type === 'withdraw' ? '<span class="pill accent">Daily withdrawal</span>' : '<span class="pill good">Month-end share</span>'} ${esc(t.note)}</td>
-    <td class="num">${money(t.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(t, 'owner'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.ownerTx = S.ownerTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
+  const txRows = txList.map(t => `<tr data-k="${t.id}"><td class="c-date">${fmtDate(t.date)}</td><td class="c-cat">${face(S.owners, t.ownerId, 's')}${esc(nameOf(S.owners, t.ownerId))}</td>
+    <td class="c-what">${t.type === 'withdraw' ? '<span class="pill accent">Daily withdrawal</span>' : '<span class="pill good">Month-end share</span>'} ${esc(t.note)}</td>
+    <td class="num">${money(t.amount)}</td><td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(t, 'owner'))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this entry', () => { S.ownerTx = S.ownerTx.filter(x => x !== t); }))}>${icon('x')}</button></td></tr>`);
 
   return `${S.owners.length && Math.abs(totalShare - 100) > 0.01 ? notice('shares', 'warn', `Owner shares add up to ${totalShare}% – they should add up to 100%.`) : ''}
-  <div class="grid g3" style="grid-template-columns:1fr 2fr">
+  <div class="grid g-side">
     <div class="card"><h2>Owners &amp; profit share</h2>
       ${table(['Owner', { t: 'Share', cls: 'num' }, ''], ownerRows, 'Add the owners first')}</div>
     <div class="card"><h2>Money spent from owners' own pockets</h2>
@@ -2242,12 +2322,12 @@ function pageOwners() {
     ${P.mode !== 'month' ? `<p class="hint">The month-end profit share is worked out per month – choose <b>Monthly</b> to see and pay it.</p>` : ''}
     ${S.owners.length ? `<div class="row no-print" style="margin-bottom:12px"><button class="ghost" ${act(() => ownerTxModal('withdraw', S.owners[0].id))}>+ Record amount taken</button></div>` : ''}
     ${P.mode === 'month'
-      ? table(['Owner', { t: 'Taken daily', cls: 'num' }, { t: 'Month-end share', cls: 'num' }, { t: 'Total for owner', cls: 'num' }, { t: 'Share paid', cls: 'num' }, { t: 'Share to pay', cls: 'num' }, ''], shareRows, 'No owners yet')
-      : table(['Owner', { t: 'Taken daily', cls: 'num' }, { t: 'Share paid', cls: 'num' }, { t: 'Total taken', cls: 'num' }], shareRows, 'No owners yet')}
+      ? table(['Owner', { t: 'Taken daily', cls: 'num' }, { t: 'Month-end share', cls: 'num' }, { t: 'Total for owner', cls: 'num' }, { t: 'Share paid', cls: 'num' }, { t: 'Share to pay', cls: 'num' }, ''], shareRows, 'No owners yet', 'people')
+      : table(['Owner', { t: 'Taken daily', cls: 'num' }, { t: 'Share paid', cls: 'num' }, { t: 'Total taken', cls: 'num' }], shareRows, 'No owners yet', 'people')}
     <h2 style="margin-top:18px">Entries · ${esc(r.title)}</h2>
-    ${table(['Date', 'Owner', 'Type', { t: 'Amount', cls: 'num' }, ''], txRows, 'No withdrawals in this period')}</div>
+    ${table(['Date', 'Owner', 'Type', { t: 'Amount', cls: 'num' }, ''], txRows, 'No withdrawals in this period', 'entries')}</div>
   <div class="card"><h2>Pocket expenses &amp; repayments (latest 60)</h2>
-    ${table(['Date', 'Owner', 'Details', { t: 'Amount', cls: 'num' }, ''], pocketRows, 'No pocket expenses yet')}</div>`;
+    ${table(['Date', 'Owner', 'Details', { t: 'Amount', cls: 'num' }, ''], pocketRows, 'No pocket expenses yet', 'entries')}</div>`;
 }
 
 function deleteOwner(o) {
@@ -2282,22 +2362,30 @@ function pageFund() {
   setTools(`<button ${act(() => fundTxModal('in'))}>+ Put money in</button><button class="ghost" ${act(() => fundTxModal('out'))}>− Take money out</button>`);
   const all = S.fundTx;
   const balance = sum(all.filter(t => t.type === 'in'), t => t.amount) - sum(all.filter(t => t.type === 'out'), t => t.amount);
+  // how the savings have grown: what was in the fund at the end of each day (or week, or month)
+  const byDay = all.slice().sort(byDate), last = r.to > today() ? today() : r.to, first = byDay.length && byDay[0].date > r.from ? byDay[0].date : r.from;
+  let at = 0, held = 0;
+  const growth = byDay.length && first < last ? periodPoints(first, last, autoGroup(first, last)).map(p => {
+    while (at < byDay.length && byDay[at].date <= p.to) { held += (byDay[at].type === 'in' ? 1 : -1) * num(byDay[at].amount); at++; }
+    return { ...p, values: [round2(held)] };
+  }) : [];
   const list = all.filter(t => inPeriod(r, t.date)).sort(byDateDesc);
   const putIn = sum(list.filter(t => t.type === 'in'), t => t.amount), takenOut = sum(list.filter(t => t.type === 'out'), t => t.amount);
-  const rows = list.map(t => `<tr><td>${fmtDate(t.date)}</td>
-    <td>${t.type === 'in' ? '<span class="pill good">Put in</span>' : '<span class="pill warn">Taken out</span>'} ${esc(t.note)}</td>
+  const rows = list.map(t => `<tr data-k="${t.id}"><td class="c-date">${fmtDate(t.date)}</td>
+    <td class="c-cat">${t.type === 'in' ? '<span class="pill good">Put in</span>' : '<span class="pill warn">Taken out</span>'} ${esc(t.note)}</td>
     <td class="num">${t.type === 'in' ? money(t.amount) : ''}</td><td class="num">${t.type === 'out' ? money(t.amount) : ''}</td>
     <td class="num" style="white-space:nowrap"><button class="link" ${act(() => fundTxModal(t.type, t))}>Edit</button>
-      <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this fund entry', () => { S.fundTx = S.fundTx.filter(x => x !== t); }))}>✕</button></td></tr>`);
+      <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('this fund entry', () => { S.fundTx = S.fundTx.filter(x => x !== t); }))}>${icon('x')}</button></td></tr>`);
   return `${periodPicker(P, { all: true })}
     <div class="stats">
       ${stat('Money in the fund now', money(balance), balance >= 0 ? 'accent' : 'bad', 'everything put in − taken out')}
       ${stat('Put in · ' + r.title, money(putIn))}
       ${stat('Taken out · ' + r.title, money(takenOut))}
     </div>
+    ${growth.length > 1 ? `<div class="card"><h2>How the fund has grown</h2>${Viz.line(growth, [{ name: 'In the fund', color: 'var(--k-fund)', wash: true }], { key: 'fund', height: 210, name: 'money in the emergency fund' })}</div>` : ''}
     <div class="card"><h2>Emergency fund · ${esc(r.title)}</h2>
       <p class="hint">The canteen's own savings, kept apart from the owners. Money put in comes out of the profit left to share, but it is not an owner's drawing. Add the daily amount on <a href="#daily">Daily Entry</a> under the owners.</p>
-      ${table(['Date', 'Details', { t: 'Put in', cls: 'num' }, { t: 'Taken out', cls: 'num' }, ''], rows, 'Nothing in this period')}</div>`;
+      ${table(['Date', 'Details', { t: 'Put in', cls: 'num' }, { t: 'Taken out', cls: 'num' }, ''], rows, 'Nothing in this period', 'entries')}</div>`;
 }
 
 /* ================================================================
@@ -2362,31 +2450,31 @@ function customerLedger(cid) {
   const rows = S.creditTx.filter(t => t.customerId === cid).sort((a, b) => byDate(a, b) || (a.type === 'credit' ? -1 : 1)).map(t => {
     bal += t.type === 'credit' ? num(t.amount) : -num(t.amount);
     const label = t.opening ? '<span class="pill warn">Old balance</span>' : t.type === 'credit' ? '<span class="pill bad">Credit taken</span>' : `<span class="pill good">Paid · ${esc(t.mode || '')}</span>`;
-    return `<tr><td>${fmtDate(t.date)}</td><td>${label} ${t.opening ? '' : esc(t.note)}</td>
+    return `<tr><td class="c-date">${fmtDate(t.date)}</td><td class="c-cat">${label} ${t.opening ? '' : esc(t.note)}</td>
       <td class="num">${t.type === 'credit' ? money(t.amount) : ''}</td><td class="num">${t.type === 'payment' ? money(t.amount) : ''}</td>
-      <td class="num"><b>${money(bal)}</b></td>
+      <td class="num c-bal"><b>${money(bal)}</b></td>
       <td class="num" style="white-space:nowrap"><button class="link" ${act(() => creditTxModal(cid, t.type, reopen, t))}>Edit</button>
-        <button class="link del" aria-label="Delete" title="Delete" ${act(() => undoable('entry of ' + money(t.amount), () => { S.creditTx = S.creditTx.filter(x => x !== t); }, reopen))}>✕</button></td></tr>`;
+        <button class="link del" aria-label="Delete" title="Delete" ${act(() => undoable('entry of ' + money(t.amount), () => { S.creditTx = S.creditTx.filter(x => x !== t); }, reopen))}>${icon('x')}</button></td></tr>`;
   }).reverse();
   const b = customerBalance(cid);
-  openModal(`<h3>${esc(c.name)} ${c.phone ? `<span class="muted" style="font-weight:400">· ${esc(c.phone)}</span>` : ''}</h3>
+  openModal(`<h3>${face(S.customers, cid)}${esc(c.name)} ${c.phone ? `<span class="muted" style="font-weight:400">· ${esc(c.phone)}</span>` : ''}</h3>
     <div class="stats">${stat('Total credit taken', money(b.credit))}${stat('Total paid', money(b.paid))}${stat('Left to pay', money(b.pending), b.pending > 0 ? 'bad' : 'good')}</div>
     <div class="row" style="margin-bottom:10px">
       <button ${act(() => creditTxModal(cid, 'payment', reopen))}>Record payment</button>
       <button class="ghost" ${act(() => creditTxModal(cid, 'credit', reopen))}>+ Give credit</button>
       <span style="flex:1"></span><button class="ghost" ${act(closeModal)}>Close</button></div>
-    ${table(['Date', 'Details', { t: 'Credit', cls: 'num' }, { t: 'Paid', cls: 'num' }, { t: 'Balance', cls: 'num' }, ''], rows, 'No entries yet')}`, true);
+    ${table(['Date', 'Details', { t: 'Credit', cls: 'num' }, { t: 'Paid', cls: 'num' }, { t: 'Balance', cls: 'num' }, ''], rows, 'No entries yet', 'entries ledger')}`, true);
 }
 
 function pageCredit() {
-  setTools(`<button ${act(() => customerModal())}>+ Add customer</button>`);
+  setTools(`<button aria-label="+ Add customer" ${act(() => customerModal())}><span>+ Add<span class="word"> customer</span></span></button>`);
   const r = periodRange(UI.creditPeriod);
   const inR = S.creditTx.filter(t => !t.opening && inPeriod(r, t.date));
   const list = S.customers.map(c => ({ c, ...customerBalance(c.id),
     givenIn: sum(inR.filter(t => t.customerId === c.id && t.type === 'credit'), t => t.amount),
     paidIn: sum(inR.filter(t => t.customerId === c.id && t.type === 'payment'), t => t.amount) })).sort((a, b) => b.pending - a.pending);
-  const rows = list.map(x => `<tr class="clickable" ${act(() => customerLedger(x.c.id))}>
-    <td><b>${esc(x.c.name)}</b>${x.c.note ? `<br><small class="muted">${esc(x.c.note)}</small>` : ''}</td><td>${esc(x.c.phone)}</td>
+  const rows = list.map(x => `<tr class="clickable" data-k="${x.c.id}" ${act(() => customerLedger(x.c.id))}>
+    <td>${who(face(S.customers, x.c.id), `<b>${esc(x.c.name)}</b>${x.c.note ? `<br><small class="muted">${esc(x.c.note)}</small>` : ''}`)}</td><td>${esc(x.c.phone)}</td>
     <td class="num">${money(x.givenIn)}</td><td class="num">${money(x.paidIn)}</td>
     <td class="num muted">${money(x.credit)}</td><td class="num muted">${money(x.paid)}</td>
     <td class="num"><b class="${x.pending > 0 ? 'neg' : ''}">${money(x.pending)}</b></td>
@@ -2394,18 +2482,18 @@ function pageCredit() {
     <td class="num" style="white-space:nowrap"><button class="sm" ${act((el, ev) => { ev.stopPropagation(); creditTxModal(x.c.id, 'payment'); })}>Payment</button>
       <button class="sm ghost" ${act((el, ev) => { ev.stopPropagation(); creditTxModal(x.c.id, 'credit'); })}>+ Credit</button>
       <button class="link" ${act((el, ev) => { ev.stopPropagation(); customerModal(x.c); })}>Edit</button>
-      <button class="link del" aria-label="Delete" title="Delete" ${act((el, ev) => { ev.stopPropagation(); deleteCustomer(x.c); })}>✕</button></td></tr>`);
+      <button class="link del" aria-label="Delete" title="Delete" ${act((el, ev) => { ev.stopPropagation(); deleteCustomer(x.c); })}>${icon('x')}</button></td></tr>`);
   const pending = sum(list, x => Math.max(0, x.pending));
   return `${periodPicker(UI.creditPeriod)}
     <div class="stats">
-      ${stat('Total to collect', money(pending), pending > 0 ? 'bad' : '')}
+      ${stat('Total to collect', money(pending), 'accent')}
       ${stat('Customers with dues', String(list.filter(x => x.pending > 0).length))}
       ${stat('Credit given', money(sum(inR.filter(t => t.type === 'credit'), t => t.amount)), '', r.title)}
       ${stat('Collected', money(sum(inR.filter(t => t.type === 'payment'), t => t.amount)), '', r.title)}
     </div>
     <div class="card"><h2>Regular customers</h2>
     <p class="hint">Click a customer to see every credit and payment with dates and the running balance.</p>
-    ${table(['Customer', 'Phone', { t: 'Credit in period', cls: 'num' }, { t: 'Paid in period', cls: 'num' }, { t: 'All credit', cls: 'num' }, { t: 'All paid', cls: 'num' }, { t: 'Left to pay', cls: 'num' }, 'Last payment', ''], rows, 'No customers yet')}</div>`;
+    ${table(['Customer', 'Phone', { t: 'Credit in period', cls: 'num' }, { t: 'Paid in period', cls: 'num' }, { t: 'All credit', cls: 'num' }, { t: 'All paid', cls: 'num' }, { t: 'Left to pay', cls: 'num' }, 'Last payment', ''], rows, 'No customers yet', 'people')}</div>`;
 }
 
 function deleteCustomer(c) {
@@ -2456,10 +2544,10 @@ function itemSummary(list) {
 function pageItems() {
   const d = UI.itemDate, r = periodRange(UI.itemPeriod);
   const go = v => { UI.itemDate = v; render(); };
-  setTools(`<button class="ghost" ${act(() => go(addDays(d, -1)))}>‹</button>
-    <input type="date" aria-label="Day" value="${d}" style="width:160px" ${onChange(el => el.value && go(el.value))}>
-    <button class="ghost" ${act(() => go(addDays(d, 1)))}>›</button>
-    <button ${act(() => { UI.date = d; location.hash = 'daily'; })}>Enter quantities</button>`);
+  setTools(`<button class="ghost icon-btn" aria-label="Previous day" title="Previous day" ${act(() => go(addDays(d, -1)))}>${icon('left')}</button>
+    <input type="date" aria-label="Day" value="${d}" class="when" ${onChange(el => el.value && go(el.value))}>
+    <button class="ghost icon-btn" aria-label="Next day" title="Next day" ${act(() => go(addDays(d, 1)))}>${icon('right')}</button>
+    <button class="own" ${act(() => { UI.date = d; location.hash = 'daily'; })}>Enter quantities</button>`);
 
   const day = itemSummary(S.itemSales.filter(x => x.date === d));
   const dayRows = day.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${r.qty}</td><td class="num">${money(r.qty ? r.amount / r.qty : 0)}</td><td class="num">${money(r.amount)}</td></tr>`);
@@ -2469,12 +2557,12 @@ function pageItems() {
   const monTotal = sum(mon, r => r.amount);
   const monRows = mon.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${r.qty}</td><td class="num">${r.days.size}</td>
     <td class="num">${(r.qty / Math.max(1, r.days.size)).toFixed(1)}</td><td class="num">${money(r.amount)}</td>
-    <td class="num muted">${monTotal ? Math.round(r.amount / monTotal * 100) : 0}%</td></tr>`);
+    <td class="num muted">${meter(monTotal ? r.amount / monTotal : 0, mon[0].amount / monTotal)}</td></tr>`);
 
-  const menuRows = S.items.map(it => `<tr><td>${esc(it.name)}${it.dailyPrice ? ' <span class="pill warn">price changes daily</span>' : ''}</td>
+  const menuRows = S.items.map(it => `<tr data-k="${it.id}"><td>${esc(it.name)}${it.dailyPrice ? ' <span class="pill warn">price changes daily</span>' : ''}</td>
     <td class="num">${it.dailyPrice ? (() => { const r = itemRateOn(it, today()); return `${money(r.rate)}${r.from ? `<br><small class="muted">last used ${fmtDate(r.from)}</small>` : ''}`; })() : money(it.price)}</td>
     <td class="num"><button class="link" ${act(() => itemModal(it))}>Edit</button>
-    <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('menu item ' + it.name, () => { S.items = S.items.filter(x => x !== it); }))}>✕</button></td></tr>`);
+    <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('menu item ' + it.name, () => { S.items = S.items.filter(x => x !== it); }))}>${icon('x')}</button></td></tr>`);
 
   return `${periodPicker(UI.itemPeriod)}
   <div class="grid g2">
@@ -2552,7 +2640,7 @@ function uploadDocModal() {
 
 function pageBills() {
   const F = UI.billFilter;
-  setTools(`<button ${act(uploadDocModal)}>+ Upload document</button>`);
+  setTools(`<button aria-label="+ Upload document" ${act(uploadDocModal)}><span>+ Upload<span class="word"> document</span></span></button>`);
   let list = S.files.slice().sort((a, b) => (a.date < b.date ? 1 : -1));
   if (F.cat) list = list.filter(f => f.category === F.cat);
   const r = periodRange(UI.billPeriod);
@@ -2560,21 +2648,21 @@ function pageBills() {
   if (F.q) { const q = F.q.toLowerCase(); list = list.filter(f => (f.title + ' ' + f.name).toLowerCase().includes(q)); }
   const cats = [...new Set(S.files.map(f => f.category))].sort();
   const totalKB = sum(S.files, f => f.size) / 1024;
-  const cards = list.map(f => `<div class="file-card">
-    <div class="thumb" ${act(() => viewFile(f.id))} ${f.type.startsWith('image/') ? `data-thumb="${f.id}"` : ''}>${f.type === 'application/pdf' ? '📄' : '🖼️'}</div>
+  const cards = list.map(f => `<div class="file-card" data-k="${f.id}">
+    <div class="thumb h-${THUMBS[cats.indexOf(f.category) % THUMBS.length]}" ${act(() => viewFile(f.id))} ${f.type.startsWith('image/') ? `data-thumb="${f.id}"` : ''}>${icon(f.type.startsWith('image/') ? 'image' : 'file')}</div>
     <div class="meta"><b title="${esc(f.title)}">${esc(f.title || f.name)}</b>
       <span class="muted">${fmtDate(f.date)}</span><br><span class="pill">${esc(f.category)}</span></div></div>`).join('');
   return `${periodPicker(UI.billPeriod, { all: true })}
   <div class="card">
     <p class="hint">Bills attached to expenses appear here automatically. Upload licenses, agreements and other papers with the button above.</p>
-    <div class="row no-print" style="margin-bottom:14px">
+    <div class="row no-print" style="margin-bottom:14px;max-width:640px">
       <div class="field"><label>Category</label><select ${onChange(el => { F.cat = el.value; render(); })}><option value="">All</option>
         ${cats.map(c => `<option ${F.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
       <div class="field"><label>Search</label><input type="search" aria-label="Search" autocomplete="off" value="${esc(F.q)}" placeholder="Title or file name" ${onChange(el => { F.q = el.value.trim(); render(); })}></div>
       ${F.cat || F.q || UI.billPeriod.mode !== 'all' ? `<button class="ghost" ${act(() => { UI.billFilter = { cat: '', q: '' }; UI.billPeriod = newPeriod('all'); render(); })}>Clear</button>` : ''}
     </div>
     <p class="muted" style="margin:0 0 10px">${list.length} file(s) shown · ${S.files.length} total · ${totalKB > 1024 ? (totalKB / 1024).toFixed(1) + ' MB' : totalKB.toFixed(0) + ' KB'} stored</p>
-    ${list.length ? `<div class="files">${cards}</div>` : '<div class="empty">No files yet</div>'}</div>`;
+    ${list.length ? `<div class="files">${cards}</div>` : `<div class="empty"><span class="mark">${icon('bills')}</span>No files yet</div>`}</div>`;
 }
 
 /* ================================================================
@@ -2603,9 +2691,9 @@ function periodPicker(P, { all = false } = {}) {
   let nav = '';
   if (P.mode === 'week') {
     const s = weekStart(P.week);
-    nav = `<button class="ghost" aria-label="Previous week" ${act(() => { P.week = addDays(s, -7); render(); })}>‹</button>
-      <input type="date" aria-label="Week" value="${s}" style="width:160px" title="Pick any day of the week" ${onChange(el => { if (el.value) { P.week = el.value; render(); } })}>
-      <button class="ghost" aria-label="Next week" ${act(() => { P.week = addDays(s, 7); render(); })}>›</button>
+    nav = `<button class="ghost icon-btn" aria-label="Previous week" title="Previous week" ${act(() => { P.week = addDays(s, -7); render(); })}>${icon('left')}</button>
+      <input type="date" aria-label="Week" value="${s}" class="when" title="Pick any day of the week" ${onChange(el => { if (el.value) { P.week = el.value; render(); } })}>
+      <button class="ghost icon-btn" aria-label="Next week" title="Next week" ${act(() => { P.week = addDays(s, 7); render(); })}>${icon('right')}</button>
       ${weekStart(today()) !== s ? `<button class="ghost" ${act(() => { P.week = today(); render(); })}>This week</button>` : ''}`;
   } else if (P.mode === 'custom') {
     const t = today();
@@ -2620,9 +2708,9 @@ function periodPicker(P, { all = false } = {}) {
   } else if (P.mode === 'month') {
     nav = monthPicker(P.month, m => { P.month = m; render(); });
   }
-  return `<div class="card no-print" style="padding:12px 16px"><div class="row">
-    <div class="tabs" style="margin:0" role="group" aria-label="Period">${tab('week', 'Weekly')}${tab('month', 'Monthly')}${tab('custom', 'Custom range')}${all ? tab('all', 'All time') : ''}</div>
-    <span style="flex:1"></span>${nav}</div></div>`;
+  return `<div class="bar no-print">
+    <div class="tabs" role="group" aria-label="Period">${tab('week', 'Weekly')}${tab('month', 'Monthly')}${tab('custom', 'Custom range')}${all ? tab('all', 'All time') : ''}</div>
+    <div class="row">${nav}</div></div>`;
 }
 
 function reportRange() {
@@ -2641,13 +2729,13 @@ function reportRange() {
 function reportControls() {
   const R = UI.rep;
   const setMode = m => { R.mode = m; render(); };
-  const tab = (m, label) => `<button class="${R.mode === m ? 'on' : ''}" ${act(() => setMode(m))}>${label}</button>`;
+  const tab = (m, label) => `<button class="${R.mode === m ? 'on' : ''}" aria-pressed="${R.mode === m}" ${act(() => setMode(m))}>${label}</button>`;
   let nav;
   if (R.mode === 'week') {
     const s = weekStart(R.week);
-    nav = `<button class="ghost" title="Previous week" ${act(() => { R.week = addDays(s, -7); render(); })}>‹</button>
-      <input type="date" aria-label="Week" value="${s}" style="width:160px" title="Pick any day of the week" ${onChange(el => { if (el.value) { R.week = el.value; render(); } })}>
-      <button class="ghost" title="Next week" ${act(() => { R.week = addDays(s, 7); render(); })}>›</button>
+    nav = `<button class="ghost icon-btn" aria-label="Previous week" title="Previous week" ${act(() => { R.week = addDays(s, -7); render(); })}>${icon('left')}</button>
+      <input type="date" aria-label="Week" value="${s}" class="when" title="Pick any day of the week" ${onChange(el => { if (el.value) { R.week = el.value; render(); } })}>
+      <button class="ghost icon-btn" aria-label="Next week" title="Next week" ${act(() => { R.week = addDays(s, 7); render(); })}>${icon('right')}</button>
       ${weekStart(today()) !== s ? `<button class="ghost" ${act(() => { R.week = today(); render(); })}>This week</button>` : ''}`;
   } else if (R.mode === 'custom') {
     const t = today();
@@ -2662,13 +2750,13 @@ function reportControls() {
   } else {
     nav = monthPicker(UI.month, m => { UI.month = m; render(); });
   }
-  return `<div class="card no-print" style="padding:12px 16px"><div class="row">
-    <div class="tabs" style="margin:0">${tab('week', 'Weekly')}${tab('month', 'Monthly')}${tab('custom', 'Custom range')}</div>
-    <span style="flex:1"></span>${nav}</div></div>`;
+  return `<div class="bar no-print">
+    <div class="tabs" role="group" aria-label="Period">${tab('week', 'Weekly')}${tab('month', 'Monthly')}${tab('custom', 'Custom range')}</div>
+    <div class="row">${nav}</div></div>`;
 }
 
 function pageReports() {
-  if (!isApp) setTools(`<button class="ghost" ${act(() => window.print())}>Print</button>`);
+  if (!isApp) setTools(`<button class="ghost" ${act(() => window.print())}>${icon('print')}Print</button>`);
   const R = UI.rep;
   const rg = reportRange();
   const ym = UI.month;
@@ -2681,7 +2769,7 @@ function pageReports() {
   const all = R.show === 'all';
   const pts = hasDays ? periodPoints(rg.from, upto, group, all ? x => [round2(x.business), round2(x.expenses + x.bonus + x.salary), round2(x.net)] : undefined) : [];
   const chartSeries = all
-    ? [{ name: 'Business', color: '#ea580c' }, { name: 'Costs', color: '#64748b' }, { name: 'Net profit', signed: true }]
+    ? [{ name: 'Business', color: 'var(--k-business)' }, { name: 'Costs', color: 'var(--k-costs)' }, { name: 'Net profit', signed: true }]
     : [{ name: 'Net profit', signed: true }];
   const dayCount = hasDays ? daysBetween(rg.from, upto) : 0;
   const groupWord = { day: 'Daily', week: 'Weekly', month: 'Monthly' }[group];
@@ -2690,12 +2778,13 @@ function pageReports() {
     ['Cash sales', f.cash], ['Online sales', f.online], ['Udhaar collected', f.creditRecv]
   ].map(([l, v]) => `<tr><td>${l}</td><td class="num">${money(v)}</td></tr>`);
   plRows.push(`<tr class="total"><td>Total business</td><td class="num">${money(f.business)}</td></tr>`);
-  for (const [c, a] of Object.entries(f.byCat).sort((a, b) => b[1] - a[1])) plRows.push(`<tr><td>− ${esc(c)}</td><td class="num">${money(a)}</td></tr>`);
-  plRows.push(`<tr><td>− Helper salaries paid</td><td class="num">${money(f.salary)}</td></tr>`);
-  plRows.push(`<tr><td>− Helper bonuses</td><td class="num">${money(f.bonus)}</td></tr>`);
+  const pie = pieParts(spending(f), name => openSpending(name, { ...R, month: ym })), catDot = catDots(pie);
+  for (const [c, a] of Object.entries(f.byCat).sort((a, b) => b[1] - a[1])) plRows.push(`<tr><td>${catDot(c)}− ${esc(c)}</td><td class="num">${money(a)}</td></tr>`);
+  plRows.push(`<tr><td>${catDot('Salaries')}− Helper salaries paid</td><td class="num">${money(f.salary)}</td></tr>`);
+  plRows.push(`<tr><td>${catDot('Helper bonus')}− Helper bonuses</td><td class="num">${money(f.bonus)}</td></tr>`);
   plRows.push(`<tr class="total"><td>Net profit</td><td class="num ${signCls(f.net)}">${money(f.net)}</td></tr>`);
-  plRows.push(`<tr><td>− Taken daily by owners</td><td class="num">${money(f.withdrawn)}</td></tr>`);
-  if (f.toFund) plRows.push(`<tr><td>− Put in emergency fund</td><td class="num">${money(f.toFund)}</td></tr>`);
+  plRows.push(`<tr><td><i class="d k-owners"></i>− Taken daily by owners</td><td class="num">${money(f.withdrawn)}</td></tr>`);
+  if (f.toFund) plRows.push(`<tr><td><i class="d k-fund"></i>− Put in emergency fund</td><td class="num">${money(f.toFund)}</td></tr>`);
   if (sh) {
     plRows.push(`<tr class="total"><td>Left for month-end share</td><td class="num ${signCls(sh.remaining)}">${money(sh.remaining)}</td></tr>`);
     for (const r of sh.rows) plRows.push(`<tr><td>&nbsp;&nbsp;${esc(r.o.name)} (${num(r.o.share)}%)</td><td class="num">${money(r.share)}</td></tr>`);
@@ -2719,8 +2808,8 @@ function pageReports() {
   const year = UI.reportYear;
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${pad(i + 1)}`).filter(m => m <= thisMonth());
   const ydata = months.map(m => ({ m, f: monthFigures(m) }));
-  const ypts = ydata.map(x => ({ label: monthName(x.m), short: monthShort(x.m), values: [round2(x.f.net)] }));
-  const ypts2 = ydata.map(x => ({ label: monthName(x.m), short: monthShort(x.m), values: [round2(x.f.business), round2(x.f.expenses + x.f.bonus + x.f.salary)] }));
+  const ypts = ydata.map(x => ({ to: monthEnd(x.m), f: x.f, label: monthName(x.m), short: monthShort(x.m), values: [round2(x.f.net)] }));
+  const ypts2 = ydata.map(x => ({ to: monthEnd(x.m), label: monthName(x.m), short: monthShort(x.m), values: [round2(x.f.business), round2(x.f.expenses + x.f.bonus + x.f.salary)] }));
   const yRows = ydata.map(x => `<tr class="clickable" ${act(() => { UI.month = x.m; R.mode = 'month'; render(); window.scrollTo(0, 0); })}><td>${monthName(x.m)}</td>
     <td class="num">${money(x.f.business)}</td><td class="num">${money(x.f.expenses + x.f.bonus + x.f.salary)}</td>
     <td class="num"><b class="${signCls(x.f.net)}">${money(x.f.net)}</b></td><td class="num">${money(x.f.withdrawn)}</td></tr>`);
@@ -2730,32 +2819,37 @@ function pageReports() {
   }
   const years = [...new Set([...S.sales.map(s => s.date.slice(0, 4)), String(new Date().getFullYear())])].sort().reverse();
 
-  const sel = (val, options, onPick, name) => `<select style="width:auto" aria-label="${name}" ${onChange(el => onPick(el.value))}>${options.map(([v, l]) => `<option value="${v}" ${val === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-  const chartTools = `<span class="no-print row" style="gap:6px;font-weight:400">
+  const sel = (val, options, onPick, name) => `<select aria-label="${name}" ${onChange(el => onPick(el.value))}>${options.map(([v, l]) => `<option value="${v}" ${val === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  const chartTools = `<span class="no-print row chart-tools">
     ${sel(R.show, [['profit', 'Net profit'], ['all', 'Business, costs & profit']], v => { R.show = v; render(); }, 'Show on chart')}
     ${sel(R.group, [['auto', 'Auto'], ['day', 'By day'], ['week', 'By week'], ['month', 'By month']], v => { R.group = v; render(); }, 'Group chart')}</span>`;
 
   return `${reportControls()}
-    <div class="stats">
-      ${stat('Business', money(f.business), '', `Cash ${money(f.cash)} · Online ${money(f.online)}`)}
+    <div class="stats six">
+      ${stat('Business', money(f.business), '', `Cash ${money(f.cash)}<br>Online ${money(f.online)}`)}
       ${stat('All expenses', money(f.expenses + f.bonus + f.salary))}
       ${stat('Net profit', money(f.net), f.net >= 0 ? 'good' : 'bad', dayCount ? `Avg ${money(f.net / dayCount)} / day` : '')}
       ${stat('Profit margin', f.business ? Math.round(f.net / f.business * 100) + '%' : '—')}
       ${stat('Taken by owners', money(f.withdrawn))}
-      ${stat('Left after owners', money(f.net - f.withdrawn), f.net - f.withdrawn >= 0 ? 'accent' : 'bad', 'Net profit − owners’ cut')}
+      ${stat('Left after owners', money(f.left), f.left >= 0 ? 'accent' : 'bad', f.toFund ? 'After owners and the fund' : 'Net profit − owners’ cut')}
     </div>
-    <div class="card"><h2>${groupWord} ${all ? 'business, costs &amp; profit' : 'net profit'} · ${esc(rg.title)}<span class="spacer"></span>${chartTools}</h2>
-      ${hasDays ? lineChart(pts, chartSeries, { height: 260 }) : '<div class="empty">This period has not started yet</div>'}</div>
-    <div class="grid g3" style="grid-template-columns:1fr 2fr">
+    <div class="charts">
+      <div class="card"><h2>${groupWord} ${all ? 'business, costs &amp; profit' : 'net profit'}<span class="spacer"></span>${chartTools}</h2>
+        ${hasDays ? Viz.line(pts, chartSeries, { key: all ? 'rep-all' : 'rep-net', height: 270, name: `${groupWord} figures, ${rg.title}`, start: startOf(pts), end: endOf(pts),
+          tip: all ? null : p => [['Business', p.f.business], ['Costs', p.f.expenses + p.f.bonus + p.f.salary]] }) : '<div class="empty">This period has not started yet</div>'}</div>
+      <div class="card"><h2>Where the money went</h2>
+        ${Viz.pie(pie, { key: 'rep-spend', caption: 'spent' })}</div>
+    </div>
+    <div class="grid g-side">
       <div class="card"><h2>Profit &amp; loss · ${esc(rg.title)}</h2>${table(['', { t: 'Amount', cls: 'num' }], plRows)}</div>
       <div class="card"><h2>${group === 'day' ? 'Day by day' : group === 'week' ? 'Week by week' : 'Month by month'}</h2>
         ${table([group === 'day' ? 'Date' : group === 'week' ? 'Week' : 'Month', { t: 'Cash', cls: 'num' }, { t: 'Online', cls: 'num' }, { t: 'Udhaar collected', cls: 'num' }, { t: 'Business', cls: 'num' }, { t: 'Costs', cls: 'num' }, { t: 'Net', cls: 'num' }, { t: 'Owners took', cls: 'num' }], dayRows, 'No entries in this period')}</div>
     </div>
     <div class="card"><h2>Year ${year}<span class="spacer"></span>
-      <select style="width:110px" class="no-print" aria-label="Year" ${onChange(el => { UI.reportYear = el.value; render(); })}>${years.map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select></h2>
+      <select class="no-print" aria-label="Year" ${onChange(el => { UI.reportYear = el.value; render(); })}>${years.map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select></h2>
       <div class="grid g2">
-        <div><b class="muted">Monthly net profit</b>${lineChart(ypts, [{ name: 'Net profit', signed: true }])}</div>
-        <div><b class="muted">Business vs costs</b>${lineChart(ypts2, [{ name: 'Business', color: '#ea580c' }, { name: 'Costs', color: '#64748b' }])}</div>
+        <div><h3 class="sub-title">Monthly net profit</h3>${Viz.line(ypts, [{ name: 'Net profit', signed: true }], { key: 'year-net', name: 'monthly net profit, ' + year, start: startOf(ypts), end: endOf(ypts) })}</div>
+        <div><h3 class="sub-title">Business and costs</h3>${Viz.line(ypts2, [{ name: 'Business', color: 'var(--k-business)' }, { name: 'Costs', color: 'var(--k-costs)' }], { key: 'year-two', name: 'business and costs, ' + year, start: startOf(ypts), end: endOf(ypts) })}</div>
       </div>
       ${table(['Month', { t: 'Business', cls: 'num' }, { t: 'Costs', cls: 'num' }, { t: 'Net profit', cls: 'num' }, { t: 'Owners took daily', cls: 'num' }], yRows)}</div>`;
 }
@@ -2777,7 +2871,7 @@ function dataURLToBlob(u) {
 }
 
 async function exportBackup() {
-  toast('Preparing backup…');
+  toast('Preparing backup…', 'note');
   const blobs = {};
   for (const f of S.files) { const b = await getBlob(f.id); if (b) blobs[f.id] = await blobToDataURL(b); }
   S.settings.lastBackup = new Date().toISOString();
@@ -2831,7 +2925,7 @@ function pageSettings() {
   return `<div class="grid g2">
     <div>
       ${cloud.card()}
-      <div class="card"><h2>Backup &amp; restore</h2>
+      <div class="card"><h2>${mark('again', 'green')}Backup &amp; restore</h2>
         ${native ? `<p>All data is saved as files in <b>${esc(dataPath)}</b>. The app also keeps an automatic copy for each of the last 30 days in its <i>auto-backups</i> folder.</p>
         <p><b>Once a week, download a backup</b> (or copy the whole data folder) to a pen drive or Google Drive, so your accounts are safe even if this computer breaks.</p>
         <div class="row" style="margin-bottom:12px"><button class="ghost" ${act(() => native.openDataFolder())}>Open data folder</button></div>`
@@ -2845,10 +2939,10 @@ function pageSettings() {
           <button class="ghost" ${act(exportCSV)}>Export all entries (Excel CSV)</button>
         </div>
         <p class="hint" style="margin-top:12px">To move to a new computer: download a backup here, open the app there, and restore it.</p></div>
-      <div class="card"><h2>General</h2>${general}
+      <div class="card"><h2>${mark('settings', 'indigo')}General</h2>${general}
         <div class="field" style="margin-top:14px"><label>Theme</label>
-          <div class="tabs" style="margin:0">${[['light', '☀️ Light'], ['dark', '🌙 Dark'], ['system', isApp || isIOS ? '📱 Same as phone' : '🖥️ Same as Windows']].map(([v, l]) =>
-            `<button class="${(S.settings.theme || 'light') === v ? 'on' : ''}" ${act(() => setTheme(v))}>${l}</button>`).join('')}</div></div>
+          <div class="tabs" role="group" aria-label="Theme" style="margin:0">${[['light', 'sun', 'Light'], ['dark', 'moon', 'Dark'], ['system', ...(isApp || isIOS ? ['phone', 'Same as phone'] : ['monitor', 'Same as Windows'])]].map(([v, pic, l]) =>
+            `<button class="${(S.settings.theme || 'light') === v ? 'on' : ''}" aria-pressed="${(S.settings.theme || 'light') === v}" ${act(() => setTheme(v))}>${icon(pic)}${l}</button>`).join('')}</div></div>
         ${touchOnly ? '' : `<label class="check" style="margin-top:14px"><input type="checkbox" ${S.settings.hideHints ? '' : 'checked'} ${onChange(async el => { S.settings.hideHints = !el.checked; applyTheme(); await save(); render(); })}>
           Show keyboard shortcut hints (in the side menu and while adding expenses)</label>`}
         ${touchOnly ? '' : `<div class="shortcuts"><b>Keyboard shortcuts</b>
@@ -2862,7 +2956,7 @@ function pageSettings() {
           <span><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></span><span>next / previous box</span>
           <span><kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>−</kbd></span><span>bigger / smaller text</span></div>`}</div>
       ${reminderCard()}
-      <div class="card"><h2>Danger zone</h2>
+      <div class="card"><h2>${mark('trash', 'coral')}Danger zone</h2>
         <p class="muted">Delete everything in the app (take a backup first).</p>
         <button class="danger" ${act(() => formModal({
           title: 'Erase all data',
@@ -2971,17 +3065,17 @@ function reminderCard() {
   const list = owingCustomers();
   const set = async patch => { S.settings.reminders = Object.assign(reminderSettings(), patch); await save(); render(); };
   // iPhone Home Screen apps can't schedule notifications, so the Dashboard shows the list instead
-  if (isIOS && !isApp) return `<div class="card"><h2>Payment reminders</h2>
-    <p class="hint">iPhones don't let Home Screen apps set timed reminders. Who owes money is shown at the top of the <a href="#dashboard">Dashboard</a> every time you open the app, and on the computer and Android phone the reminder still comes at ${esc(r.time)}.</p>
+  if (isIOS && !isApp) return `<div class="card"><h2>${mark('bell', 'pink')}Payment reminders</h2>
+    <p class="hint">iPhones don't let Home Screen apps set timed reminders. Who owes money is shown on the <a href="#dashboard">Dashboard</a> every time you open the app, and on the computer and Android phone the reminder still comes at ${esc(r.time)}.</p>
     <p class="muted" style="margin:0">${list.length ? `Right now: ${esc(reminderMessage().title)}.` : 'Right now nobody owes anything.'}</p></div>`;
-  return `<div class="card"><h2>Payment reminders</h2>
+  return `<div class="card"><h2>${mark('bell', 'pink')}Payment reminders</h2>
     <p class="hint">A notification listing the customers who still owe money${isApp ? ', even when the app is closed' : ' (shown while the app is open, or when you next open it)'}.</p>
     <div class="row">
       <div class="field"><label>Remind me</label><select ${onChange(el => set({ freq: el.value }))}>
         ${[['daily', 'Every day'], ['weekly', 'Every Monday'], ['off', 'Never']].map(([v, l]) => `<option value="${v}" ${r.freq === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="field"><label>At</label><input type="time" value="${esc(r.time)}" ${r.freq === 'off' ? 'disabled' : ''} ${onChange(el => el.value && set({ time: el.value }))}></div>
       <button class="ghost" ${act(() => {
-        if (!list.length) { toast('Nobody owes anything right now'); return; }
+        if (!list.length) { toast('Nobody owes anything right now', 'note'); return; }
         if (isApp) {
           const LN = plugin('LocalNotifications'), msg = reminderMessage();
           LN.requestPermissions().then(p => p.display === 'granted'
@@ -3006,17 +3100,17 @@ function categoriesCard() {
     cats.push(name);
     await save(); toast('Category added'); render();
   });
-  const rows = cats.map((c, i) => `<div class="cat-row">
-      <span class="cat-move"><button class="link" aria-label="Move up" title="Move up" ${i ? act(() => moveCategory(i, -1)) : 'disabled'}>▲</button><button class="link" aria-label="Move down" title="Move down" ${i < cats.length - 1 ? act(() => moveCategory(i, 1)) : 'disabled'}>▼</button></span>
+  const rows = cats.map((c, i) => `<div class="cat-row" data-k="cat ${esc(c)}">
+      <span class="cat-move"><button class="link" aria-label="Move up" title="Move up" ${i ? act(() => moveCategory(i, -1)) : 'disabled'}>${icon('up')}</button><button class="link" aria-label="Move down" title="Move down" ${i < cats.length - 1 ? act(() => moveCategory(i, 1)) : 'disabled'}>${icon('down')}</button></span>
       <input value="${esc(c)}" aria-label="Category name" title="Type to rename" ${onChange(el => renameCategory(c, el.value))}>
       <span class="pill" title="Expenses in this category">${used[c] || 0}</span>
-      <button class="link del" aria-label="Remove category" title="Remove from the list" ${act(() => removeCategory(c))}>✕</button></div>`).join('');
-  return `<div class="card"><h2>Expense categories<span class="spacer"></span><span class="muted" style="font-weight:400;font-size:12px">${cats.length} categories</span></h2>
+      <button class="link del" aria-label="Remove category" title="Remove from the list" ${act(() => removeCategory(c))}>${icon('x')}</button></div>`).join('');
+  return `<div class="card"><h2>${mark('items', 'teal')}Expense categories<span class="spacer"></span><span class="muted" style="font-weight:400;font-size:12px">${cats.length} categories</span></h2>
     <form class="row" style="margin-bottom:12px" data-submit="${addK}">
       <input name="cat" aria-label="New category" autocomplete="off" placeholder="New category, e.g. Pest control…" required style="flex:1;width:auto">
       <button type="submit">+ Add</button></form>
     <div class="cat-list">${rows}</div>
-    <p class="hint" style="margin:10px 0 0">Type in a box to rename – past expenses move to the new name too. The number is how many expenses use it. ▲▼ set the order in the expense form.</p></div>`;
+    <p class="hint" style="margin:10px 0 0">Type in a box to rename – past expenses move to the new name too. The number is how many expenses use it. The arrows set the order in the expense form.</p></div>`;
 }
 
 async function renameCategory(old, name) {

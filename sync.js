@@ -329,7 +329,9 @@ const cloud = (() => {
     const st = on() ? status.state : cfg.url ? 'signin' : 'off';
     el.hidden = st === 'off';
     el.className = 'ghost sm sync-btn ' + st;
-    el.textContent = { syncing: '☁ Syncing…', ok: '☁ Synced', waiting: '☁ Saving…', offline: '☁ Offline', error: '☁ Sync problem', signin: '☁ Sign in', off: '' }[st];
+    const word = { syncing: 'Syncing…', ok: 'Synced', waiting: 'Saving…', offline: 'Offline', error: 'Sync problem', signin: 'Sign in' }[st] || '';
+    el.innerHTML = icon('cloud') + `<span class="word">${word}</span>`;
+    el.setAttribute('aria-label', 'Cloud sync: ' + word); // on phones only the cloud is shown
     el.title = st === 'ok' ? 'Last synced ' + ago(status.at) + ' – tap to sync now'
       : st === 'offline' ? 'No internet. Your entries are safe on this device and will sync when you are back online.'
       : status.msg || 'Cloud sync';
@@ -354,7 +356,7 @@ const cloud = (() => {
     document.getElementById('syncBtn').addEventListener('click', async () => {
       if (!on()) { location.hash = 'settings'; return; }
       await sync();
-      toast(status.state === 'ok' ? 'All synced' : status.msg || 'Could not sync');
+      toast(status.state === 'ok' ? 'All synced' : status.msg || 'Could not sync', status.state === 'ok' ? 'done' : 'note');
     });
   }
 
@@ -387,12 +389,12 @@ const cloud = (() => {
     if (!on()) {
       const k = reg(async form => {
         const v = n => form.elements[n].value;
-        toast('Signing in…');
+        toast('Signing in…', 'note');
         await signIn(v('url'), v('key'), v('email'), v('password'));
         toast('Signed in – everything is synced');
         render();
       });
-      return `<div class="card"><h2>Cloud sync (phone + computer)</h2>
+      return `<div class="card"><h2>${mark('cloud', 'sky')}Cloud sync (phone + computer)</h2>
         <p class="hint">Sign in with the same account on the computer and the phone, and both will show the same accounts. First-time setup steps are in <b>CLOUD-SETUP.md</b> in the app folder.</p>
         ${cfg.url && !cfg.refresh ? '<div class="alert warn">You are signed out. Sign in again to keep syncing – nothing on this device was lost.</div>' : ''}
         <form data-submit="${k}" class="row">
@@ -406,12 +408,12 @@ const cloud = (() => {
     const st = status.state;
     const line = st === 'ok' ? `Last synced ${ago(status.at)}` : st === 'syncing' ? 'Syncing now…' : st === 'waiting' ? 'Saving your latest changes…'
       : st === 'offline' ? 'No internet right now – entries are kept on this device and sync when you are back online.' : esc(status.msg || '');
-    return `<div class="card"><h2>Cloud sync (phone + computer)<span class="spacer"></span><span class="pill ${st === 'ok' ? 'good' : st === 'error' ? 'bad' : 'warn'}">On</span></h2>
+    return `<div class="card"><h2>${mark('cloud', 'sky')}Cloud sync (phone + computer)<span class="spacer"></span><span class="pill ${st === 'ok' ? 'good' : st === 'error' ? 'bad' : 'warn'}">On</span></h2>
       <p>Signed in as <b>${esc(cfg.email)}</b>.</p>
       <p class="muted">${line}</p>
       <p class="hint" style="margin:0 0 12px">Entries sync a few seconds after you save and every 2 minutes whenever there is internet. Bill photos are uploaded too, and are downloaded on the other device when you open them.</p>
       <div class="row">
-        <button ${act(async () => { await sync(); toast(status.state === 'ok' ? 'All synced' : status.msg || 'Could not sync'); render(); })}>Sync now</button>
+        <button ${act(async () => { await sync(); toast(status.state === 'ok' ? 'All synced' : status.msg || 'Could not sync', status.state === 'ok' ? 'done' : 'note'); render(); })}>Sync now</button>
         <button class="ghost" ${act(() => { if (confirm('Sign out of cloud sync on this device?\n\nThe data stays on this device; it just stops syncing.')) { signOut(); render(); } })}>Sign out</button>
       </div></div>`;
   }

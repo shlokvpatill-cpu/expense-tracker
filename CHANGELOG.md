@@ -2,6 +2,27 @@
 
 What changed in each version of the Expense Tracker. Newest first.
 
+## 1.9.0 – 23 Dec 2026
+**A new look**
+- **Colours that mean something:** every page has its own colour and icon, and each kind of money keeps one colour everywhere: business blue, costs coral, owners violet, emergency fund amber, what is left green.
+- **Today in one card:** the day's net profit, the last 7 days as a line, and a bar that shows where the day's money went. The card turns green in profit, red in a loss, and stays violet until something is entered.
+- **Line graph and pie on the Dashboard:** net profit and "Where the money went" for 7 days, 30 days or 12 months. Point at the graph to read a day; press a part of the pie to see the expenses behind it.
+- **New light theme:** soft blue-grey ("Steel") instead of white. The dark theme stays; choose in Settings → Theme.
+- **New logo:** the restaurant's fish, on the app icon and in the menu.
+- Graphs and figures move only when something has changed, and not at all when the device is set to less motion.
+
+**Easier to use**
+- **The page behind the open menu or a popup no longer scrolls,** and a tap beside the menu only closes it.
+- **Items sold** on Daily Entry uses the full width of a wide screen: two items in a row, so the list is half as long.
+- **Move day…:** Undo now also takes you back to the day the entries came from.
+- **Profit Reports → Left after owners** now also takes off the money put in the emergency fund, as the Dashboard and the month-end share already did.
+- The profit graph waits for today's entries instead of dropping to ₹0 every morning.
+- Printing gives clean white pages from both themes, without buttons and boxes.
+- On phones, page titles no longer run under their buttons.
+- **iPhone:** the menu and popups stop above Safari's address bar, and a new version arrives complete the next time the app is opened.
+- Small text on coloured cards and buttons is easier to read.
+- The Windows app opens in the colour of your theme, without a white flash.
+
 ## 1.8.2 – 21 Dec 2026
 - **Move day…** on Daily Entry: entries typed in under the wrong date can be moved to the right day in one go. Tick which parts to move (sales and items, expenses with their bills and vendor payments, helper bonuses and payments, owners' amounts, emergency fund, udhaar); if the other day already has sales, they are added together. Undo appears for a few seconds after.
 - **Edit** next to helper bonuses and payments, owners' amounts and emergency fund entries (on Daily Entry, Helpers and Owners), to fix the date, amount, person or note. Before, they could only be deleted.

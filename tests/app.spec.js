@@ -46,15 +46,15 @@ async function addVendor(page, name) {
 
 test('daily sales are saved and added up', async ({ page }) => {
   await openPage(page, 'daily');
-  await page.getByLabel('Cash received from customers').fill('5000');
+  await page.getByLabel('Cash received').fill('5000');
   await page.getByLabel('Online / UPI received').fill('2000');
   await page.getByRole('button', { name: 'Save sales' }).click();
   await expect(page.getByRole('status')).toHaveText('Sales saved');
 
   await openPage(page, 'dashboard');
   await expect(page.getByTestId('today-net')).toHaveText('₹7,000');
-  await expect(page.getByTestId('today-sub')).toContainText('Business ₹7,000');
-  await expect(page.getByRole('button', { name: /Today's entry.*Sales ✓/ })).toBeVisible();
+  await expect(page.getByTestId('today-business')).toContainText('₹7,000');
+  await expect(page.getByRole('button', { name: /Today's entry.*Sales entered/ })).toBeVisible();
 
   // still there after closing and reopening the app
   await page.reload();
@@ -77,7 +77,7 @@ test('dashboard lists what needs attention and the daily steps show progress', a
   await expect(steps.getByRole('button', { name: /Sales/ })).toHaveAttribute('aria-current', 'step');
   await expect(steps.getByRole('button', { name: /Expenses \(done\)/ })).toBeVisible();
 
-  await page.getByLabel('Cash received from customers').fill('3000');
+  await page.getByLabel('Cash received').fill('3000');
   await page.getByRole('button', { name: 'Save sales' }).click();
   await expect(steps.getByRole('button', { name: /Sales \(done\)/ })).toBeVisible();
   await expect(page.locator('#daySummary .hero-num')).toHaveText('₹1,500');
@@ -163,13 +163,13 @@ test('udhaar is not profit until it is paid back, and the emergency fund is kept
 test('an old "Recurring Account" owner becomes the emergency fund', async ({ page }) => {
   await openPage(page, 'owners');
   const after = await page.evaluate(async () => {
-    S.owners.push({ id: 'o1', name: 'Namrata', share: 100 }, { id: 'o2', name: 'Recurring Account', share: 0 });
+    S.owners.push({ id: 'o1', name: 'Asha', share: 100 }, { id: 'o2', name: 'Recurring Account', share: 0 });
     S.ownerTx.push({ id: 't1', ownerId: 'o2', type: 'withdraw', amount: 2000, date: today(), month: thisMonth() },
       { id: 't2', ownerId: 'o1', type: 'withdraw', amount: 1500, date: today(), month: thisMonth() });
     render();
     return { owners: S.owners.map(o => o.name), fund: S.fundTx.map(t => t.id + ':' + t.amount), drawn: dayFigures(today()).withdrawn };
   });
-  expect(after).toEqual({ owners: ['Namrata'], fund: ['fund-t1:2000'], drawn: 1500 });
+  expect(after).toEqual({ owners: ['Asha'], fund: ['fund-t1:2000'], drawn: 1500 });
 });
 
 test('owners and helpers pages take a custom date range', async ({ page }) => {
@@ -183,7 +183,7 @@ test('owners and helpers pages take a custom date range', async ({ page }) => {
 
 test('profit report: sales minus expenses', async ({ page }) => {
   await openPage(page, 'daily');
-  await page.getByLabel('Cash received from customers').fill('5000');
+  await page.getByLabel('Cash received').fill('5000');
   await page.getByLabel('Online / UPI received').fill('2000');
   await page.getByRole('button', { name: 'Save sales' }).click();
   await expect(page.getByRole('status')).toHaveText('Sales saved');
@@ -262,7 +262,7 @@ test('an item whose price changes daily asks for today\'s price', async ({ page 
   await expect(page.locator('#step-items')).toContainText('Items value: ₹1,400');
 
   // next day: the box starts at the last price used
-  await page.getByRole('button', { name: 'Next ›' }).click();
+  await page.getByRole('button', { name: 'Next day' }).click();
   await expect(page.getByLabel('Surmai Fry price today')).toHaveValue('350');
 });
 
@@ -375,7 +375,7 @@ test('amount left after the owners take their cut', async ({ page }) => {
   await add.getByRole('button', { name: 'Save' }).click();
 
   await openPage(page, 'daily');
-  await page.getByLabel('Cash received from customers').fill('5000');
+  await page.getByLabel('Cash received').fill('5000');
   await page.getByRole('button', { name: 'Save sales' }).click();
   await expect(page.getByRole('status')).toHaveText('Sales saved');
   const took = page.locator('form[data-form=withdraw]');
@@ -383,11 +383,163 @@ test('amount left after the owners take their cut', async ({ page }) => {
   await took.getByRole('button', { name: 'Add' }).click();
 
   await openPage(page, 'dashboard');
-  await expect(page.getByTestId('today-left')).toContainText('Owners took ₹1,500 · ₹3,500 left in the business');
+  await expect(page.getByTestId('today-owners')).toContainText('₹1,500');
+  await expect(page.getByTestId('today-left')).toContainText('₹3,500');
   const week = page.locator('.card', { hasText: 'This week' });
   await expect(week.locator('.period > div', { hasText: 'Left after owners' }).locator('.value')).toHaveText('₹3,500');
   await openPage(page, 'reports');
   await expect(tile(page, 'Left after owners')).toHaveText('₹3,500');
+});
+
+/* ---------- graphs and movement ---------- */
+
+// a few days of entries, put straight into the app: [date, sales, [[category, amount], …]]
+const DAYS = [
+  ['2026-11-02', 9000, [['Meat and Fish', 3000]]],
+  ['2026-11-05', 4000, [['Vegetables', 5000]]],
+  ['2026-11-10', 8000, [['Milk & Dairy', 1000], ['Meat and Fish', 2000]]]
+];
+const putDays = (page, days) => page.evaluate(async days => {
+  for (const [date, cash, spent] of days) {
+    S.sales.push({ date, cash, online: 0, note: '' });
+    for (const [category, amount] of spent) S.expenses.push({ id: date + category, date, category, desc: category + ' bill', amount, paidBy: 'business', files: [] });
+  }
+  await save(); render();
+}, days);
+// what is moving on the page right now
+const moving = page => page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running').length + document.querySelectorAll('.viz.intro').length);
+
+test('the dashboard line graph and pie follow the chosen days, and the pie opens the entries behind it', async ({ page }) => {
+  await openPage(page, 'dashboard');
+  await putDays(page, DAYS);
+  const profit = page.getByRole('region', { name: 'Net profit' }), spent = page.getByRole('region', { name: 'Where the money went' });
+  await expect(profit.locator('.value')).toHaveText('₹10,000');
+  await expect(profit.getByRole('img', { name: /Line graph/ })).toBeVisible();
+  await expect(spent.locator('.pie-mid')).toContainText('₹11,000');
+  await expect(spent.locator('.pie-row')).toHaveCount(3);
+
+  await page.getByRole('button', { name: '7 days' }).click();
+  await expect(page.getByRole('button', { name: '7 days' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(profit.locator('.value')).toHaveText('₹4,000');
+  await expect(spent.locator('.pie-mid')).toContainText('₹8,000');
+  await expect(spent.locator('.pie-row').first()).toContainText('Vegetables');
+
+  await spent.locator('.pie-row', { hasText: 'Meat and Fish' }).click();
+  await expect(page.locator('#pageTitle')).toHaveText('Expenses');
+  const list = page.locator('#view table');
+  await expect(list.getByText('Meat and Fish bill')).toHaveCount(1); // the one of 2 Nov is before these 7 days
+  await expect(list.getByText('Vegetables bill')).toHaveCount(0);
+});
+
+test('the graph line starts at the first entries and waits for the ones of today', async ({ page }) => {
+  await openPage(page, 'dashboard');
+  await putDays(page, DAYS);
+  const graph = page.getByRole('region', { name: 'Net profit' }).getByRole('img');
+  // nothing is entered for today (11 Nov) yet: no drop to ₹0 at the end
+  await expect(graph).toHaveAccessibleName(/0?2 Nov.* to .*10 Nov.*from ₹6,000 to ₹5,000/);
+  await putDays(page, [['2026-11-11', 2500, []]]);
+  await expect(graph).toHaveAccessibleName(/0?2 Nov.* to .*11 Nov.*from ₹6,000 to ₹2,500/);
+});
+
+test('a part of the pie stays lit while the mouse is on its row', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'a phone has no mouse');
+  await openPage(page, 'dashboard');
+  await putDays(page, DAYS);
+  await page.locator('.pie-row').nth(1).hover();
+  await expect(page.locator('.pie-fig path.on')).toHaveCount(1);
+  await page.waitForTimeout(1000); // the pie has finished moving by now
+  await expect(page.locator('.pie-fig path.on')).toHaveCount(1);
+});
+
+test('things move only when a figure changed, and not at all when the device asks for less motion', async ({ page }) => {
+  await openPage(page, 'dashboard');
+  await putDays(page, DAYS);
+  await expect.poll(() => moving(page)).toBe(0);
+  // the page is drawn again after every save: with the same figures nothing may play again
+  const shapes = () => page.evaluate(() => [...document.querySelectorAll('.viz path')].map(p => p.getAttribute('d')).join());
+  const before = await shapes();
+  await page.evaluate(() => render());
+  expect(await moving(page)).toBe(0);
+  expect(await shapes()).toBe(before);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.reload();
+  await expect(page.locator('.viz-line svg').first()).toBeVisible();
+  expect(await moving(page)).toBe(0);
+  await page.getByRole('button', { name: '7 days' }).click();
+  expect(await moving(page)).toBe(0);
+  await expect(page.getByRole('region', { name: 'Net profit' }).locator('.value')).toHaveText('₹4,000');
+});
+
+/* ---------- the page behind the menu and popups ---------- */
+
+// scrolls the way people do: a finger on the phone, the wheel on the computer
+async function scrollAt(page, isMobile, x, y, by) {
+  if (!isMobile) {
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, by);
+  } else {
+    const cdp = await page.context().newCDPSession(page);
+    const finger = (type, at) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: Math.round(x), y: Math.round(at) }] });
+    await finger('touchStart', y);
+    for (let i = 1; i <= 12; i++) await finger('touchMove', y - by * i / 12);
+    await finger('touchEnd');
+    await cdp.detach();
+  }
+  // a flick lets the page glide on for a moment: wait until it has stopped
+  let last = -1;
+  await expect.poll(async () => { const was = last; last = await page.evaluate(() => scrollY); return last === was; }, { intervals: [150] }).toBe(true);
+}
+
+test('the page behind the open menu or a popup stays where it is', async ({ page, isMobile }) => {
+  await openPage(page, 'expenses');
+  await putDays(page, Array.from({ length: 10 }, (_, i) => [`2026-11-${String(i + 1).padStart(2, '0')}`, 5000, [['Meat and Fish', 900], ['Vegetables', 400], ['Milk & Dairy', 300]]]));
+  const at = () => page.evaluate(() => Math.round(scrollY));
+
+  await page.getByRole('button', { name: '+ Add expense' }).click();
+  const popup = page.getByRole('dialog', { name: 'Add expenses' });
+  await expect(popup).toBeVisible();
+  await scrollAt(page, isMobile, 200, 600, 200);
+  await scrollAt(page, isMobile, 200, 30, 20); // beside the popup
+  expect(await at()).toBe(0);
+  await page.keyboard.press('Escape');
+  await expect(popup).toBeHidden();
+  await scrollAt(page, isMobile, 300, 600, 300);
+  const start = await at();
+  expect(start).toBeGreaterThan(50); // with the popup closed the page moves again
+
+  if (!isMobile) return; // on the computer the menu is part of the page
+  const menu = page.locator('#sidebar');
+  await page.getByRole('button', { name: 'Open menu' }).click();
+  await expect(menu).toHaveClass(/open/);
+  await scrollAt(page, isMobile, 130, 600, 200); // a finger on the menu, up and down
+  await scrollAt(page, isMobile, 130, 300, -200);
+  await scrollAt(page, isMobile, 345, 600, 200); // and beside it
+  expect(await at()).toBe(start);
+  // a tap beside the menu closes it and presses nothing on the page
+  await page.touchscreen.tap(345, 420);
+  await expect(menu).not.toHaveClass(/open/);
+  await expect(page.locator('#pageTitle')).toHaveText('Expenses');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await scrollAt(page, isMobile, 200, 300, -150);
+  expect(await at()).toBeLessThan(start);
+  // turning the phone sideways with the menu open: the menu is part of the page there, and nothing stays locked
+  await page.getByRole('button', { name: 'Open menu' }).click();
+  await expect(menu).toHaveClass(/open/);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(menu).not.toHaveClass(/open/);
+  const sideways = await at();
+  await scrollAt(page, isMobile, 600, 100, -150);
+  expect(await at()).not.toBe(sideways);
+});
+
+test('the emergency fund shows how it has grown', async ({ page }) => {
+  await openPage(page, 'fund');
+  await page.evaluate(async () => {
+    S.fundTx.push({ id: 'f1', date: '2026-11-09', type: 'in', amount: 1000, note: '' }, { id: 'f2', date: '2026-11-10', type: 'in', amount: 2000, note: '' });
+    await save(); render();
+  });
+  await expect(page.locator('.card', { hasText: 'How the fund has grown' }).getByRole('img')).toHaveAccessibleName(/from ₹1,000 to ₹3,000/);
 });
 
 test('every button and box has a name screen readers can read', async ({ page }) => {
@@ -395,11 +547,13 @@ test('every button and box has a name screen readers can read', async ({ page })
   // a filled-in day, so every Daily Entry step shows its "done" state
   await addExpense(page, { desc: 'Paneer', amount: 1500, vendor: 'Ramesh Dairy', paidNow: 0 });
   await openPage(page, 'daily');
-  await page.getByLabel('Cash received from customers').fill('3000');
+  await page.getByLabel('Cash received').fill('3000');
   await page.getByRole('button', { name: 'Save sales' }).click();
   await expect(page.getByRole('status')).toHaveText('Sales saved');
-  for (const hash of ['dashboard', 'daily', 'expenses', 'vendors', 'helpers', 'owners', 'credit', 'items', 'bills', 'reports', 'settings']) {
+  for (const hash of ['dashboard', 'daily', 'expenses', 'vendors', 'helpers', 'owners', 'fund', 'credit', 'items', 'bills', 'reports', 'settings']) {
     await openPage(page, hash);
+    // the page title is never cut off by the buttons next to it
+    expect(await page.locator('#pageTitle').evaluate(el => el.scrollWidth - el.clientWidth), `title of the ${hash} page`).toBeLessThanOrEqual(0);
     const unnamed = await page.evaluate(() => {
       const visible = el => el.offsetParent !== null || el.getClientRects().length > 0;
       // a box needs a label (or aria-label); a button needs text or aria-label
@@ -486,7 +640,7 @@ test('emergency fund entries survive cloud sync, also with devices on an older v
 test('a day entered under the wrong date can be moved, and single entries edited', async ({ page }) => {
   await openPage(page, 'daily');
   await page.evaluate(async () => {
-    S.helpers.push({ id: 'h1', name: 'Rahul' }); S.owners.push({ id: 'o1', name: 'Namrata', share: 100 });
+    S.helpers.push({ id: 'h1', name: 'Rahul' }); S.owners.push({ id: 'o1', name: 'Asha', share: 100 });
     // 4 Dec: only the sales went in on the right day; everything else was typed in under 5 Dec
     S.sales.push({ date: '2026-12-04', cash: 27200, online: 63170, note: '' }, { date: '2026-12-05', cash: 0, online: 0, note: '' });
     S.expenses.push({ id: 'e1', date: '2026-12-05', category: 'Gas / Fuel', desc: 'Gas Cylinder', amount: 4800, paidBy: 'business', files: [] });
@@ -506,10 +660,11 @@ test('a day entered under the wrong date can be moved, and single entries edited
   expect(await day('2026-12-05')).toEqual([0, 0, 0, 0, 0, 0]);
   // Undo puts everything back where it was
   await page.locator('.toast').getByRole('button', { name: 'Undo' }).click();
+  await expect(page.locator('.toast')).toHaveText('Put back');
   expect(await day('2026-12-05')).toEqual([0, 4800, 200, 3000, 3000, 1]);
+  await expect(page.locator('#daySummary')).toContainText('05 Dec 2026'); // and the page is on that day again
 
   // one entry on the wrong day: Edit changes its date
-  await page.evaluate(() => { UI.date = '2026-12-05'; render(); });
   await page.locator('#step-bonus').getByRole('button', { name: 'Edit' }).click();
   const edit = page.getByRole('dialog', { name: 'Edit bonus' });
   await edit.getByLabel('Date *').fill('2026-12-06');
