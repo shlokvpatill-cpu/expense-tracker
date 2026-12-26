@@ -107,6 +107,14 @@ test('vendor bill on credit, then a part payment', async ({ page }) => {
   await expect(tile(page.getByRole('dialog', { name: /Ramesh Dairy/ }), 'Pending')).toHaveText('₹500');
 });
 
+// on a phone the list shows one line per customer; + Credit is in the sheet behind it
+async function giveCredit(page) {
+  const inRow = page.getByRole('button', { name: '+ Credit', exact: true });
+  if (await inRow.isVisible()) return inRow.click();
+  await page.locator('#view tr.clickable').first().click();
+  await page.getByRole('button', { name: '+ Give credit' }).click();
+}
+
 test('customer credit and payment keep the right balance', async ({ page }) => {
   await openPage(page, 'credit');
   await page.getByRole('button', { name: '+ Add customer' }).click();
@@ -114,13 +122,14 @@ test('customer credit and payment keep the right balance', async ({ page }) => {
   await add.getByLabel('Customer name *').fill('Suresh');
   await add.getByRole('button', { name: 'Save' }).click();
 
-  await page.getByRole('button', { name: '+ Credit', exact: true }).click();
+  await giveCredit(page);
   const credit = page.getByRole('dialog', { name: 'Give credit to Suresh' });
   await credit.getByLabel('Amount *').fill('300');
   await credit.getByLabel('What was taken').fill('Lunch for a week');
   await credit.getByRole('button', { name: 'Save' }).click();
   await expect(tile(page, 'Total to collect')).toHaveText('₹300');
 
+  if (page.viewportSize().width < 760) await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click(); // back to the list
   await page.getByRole('button', { name: 'Payment', exact: true }).click();
   const payment = page.getByRole('dialog', { name: 'Payment from Suresh' });
   await expect(payment.getByLabel('Amount *')).toHaveValue('300');
@@ -137,13 +146,14 @@ test('udhaar is not profit until it is paid back, and the emergency fund is kept
   const add = page.getByRole('dialog', { name: 'Add regular customer' });
   await add.getByLabel('Customer name *').fill('Suresh');
   await add.getByRole('button', { name: 'Save' }).click();
-  await page.getByRole('button', { name: '+ Credit', exact: true }).click();
+  await giveCredit(page);
   const credit = page.getByRole('dialog', { name: 'Give credit to Suresh' });
   await credit.getByLabel('Amount *').fill('300');
   await credit.getByRole('button', { name: 'Save' }).click();
   expect(await page.evaluate(() => [dayFigures(today()).business, dayFigures(today()).net])).toEqual([0, 0]);
 
   // paying ₹100 back counts on that day
+  if (page.viewportSize().width < 760) await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click(); // back to the list
   await page.getByRole('button', { name: 'Payment', exact: true }).click();
   const payment = page.getByRole('dialog', { name: 'Payment from Suresh' });
   await payment.getByLabel('Amount *').fill('100');
@@ -513,16 +523,21 @@ test('the page behind the open menu or a popup stays where it is', async ({ page
   await page.getByRole('button', { name: 'Open menu' }).click();
   await expect(menu).toHaveClass(/open/);
   await scrollAt(page, isMobile, 130, 600, 200); // a finger on the menu, up and down
-  await scrollAt(page, isMobile, 130, 300, -200);
-  await scrollAt(page, isMobile, 345, 600, 200); // and beside it
+  await scrollAt(page, isMobile, 200, 60, 40); // and beside it
   expect(await at()).toBe(start);
   // a tap beside the menu closes it and presses nothing on the page
-  await page.touchscreen.tap(345, 420);
+  await page.touchscreen.tap(200, 40);
   await expect(menu).not.toHaveClass(/open/);
   await expect(page.locator('#pageTitle')).toHaveText('Expenses');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await scrollAt(page, isMobile, 200, 300, -150);
   expect(await at()).toBeLessThan(start);
+  // a sheet is closed by pulling it down
+  await page.getByRole('button', { name: 'Open menu' }).click();
+  await expect(menu).toHaveClass(/open/);
+  await page.waitForTimeout(450);
+  await scrollAt(page, isMobile, 200, await menu.evaluate(el => el.getBoundingClientRect().top + 20), -300);
+  await expect(menu).not.toHaveClass(/open/);
   // turning the phone sideways with the menu open: the menu is part of the page there, and nothing stays locked
   await page.getByRole('button', { name: 'Open menu' }).click();
   await expect(menu).toHaveClass(/open/);

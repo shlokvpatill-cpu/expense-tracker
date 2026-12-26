@@ -888,6 +888,21 @@ const ROUTES = {
 };
 
 let currentRoute = '';
+
+/* the explanation under a card's title waits behind a small "?" next to it; open ones stay open while the app runs */
+const helpOpen = new Set();
+function tuckHints(view, route) {
+  if (route === 'settings') return;
+  view.querySelectorAll('.card > h2 + .hint').forEach((p, i) => {
+    const h = p.previousElementSibling, key = route + i, b = document.createElement('button');
+    b.type = 'button'; b.className = 'help no-print'; b.innerHTML = icon('help');
+    b.setAttribute('aria-label', 'What is this?'); b.title = 'What is this?';
+    const show = open => { p.hidden = !open; b.setAttribute('aria-expanded', open); };
+    b.addEventListener('click', () => { const open = p.hidden; show(open); if (open) helpOpen.add(key); else helpOpen.delete(key); });
+    show(helpOpen.has(key));
+    h.insertBefore(b, h.querySelector('.spacer'));
+  });
+}
 function setTools(html) { const t = document.getElementById('pageTools'); t.innerHTML = html; t.classList.toggle('many', t.children.length > 1); t.classList.toggle('split', !!t.querySelector('.own')); }
 
 function render() {
@@ -906,7 +921,9 @@ function render() {
   setTools('');
   const view = document.getElementById('view');
   view.innerHTML = fn();
-  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + r));
+  document.querySelectorAll('#nav a, #tabbar a').forEach(a => { const here = a.getAttribute('href') === '#' + r; a.classList.toggle('active', here); if (here) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  document.getElementById('menuBtn').classList.toggle('active', !document.querySelector('#tabbar a.active')); // a page from the full menu
+  tuckHints(view, r);
   document.getElementById('sidebar').classList.remove('open');
   document.body.classList.toggle('daybar-on', r === 'daily');
   enhanceClickables(document.querySelector('.main'));
@@ -962,7 +979,7 @@ function applyTheme() {
   appliedTheme = t;
   // window / browser bar colour matches the page background of the theme in use
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = isDark() ? '#0b0d1b' : '#b8c4de';
+  if (meta) meta.content = isDark() ? '#000000' : '#b8c4de';
   // phone status bar: dark icons on the light theme, light icons on the dark theme
   if (isApp) plugin('SystemBars').setStyle({ style: isDark() ? 'DARK' : 'LIGHT' }).catch(() => {});
 }
@@ -1010,6 +1027,48 @@ document.addEventListener('click', e => {
   // the phone turned sideways, or the window made wider: the menu is part of the page there
   window.matchMedia('(max-width: 760px)').addEventListener('change', e => { if (!e.matches) sidebar.classList.remove('open'); });
 })();
+
+/* phones: a sheet can be pulled down to close it, by its top edge or anywhere once it is scrolled to the top */
+(() => {
+  let el = null, x0 = 0, y0 = 0, dy = 0, t0 = 0, pulling = false;
+  const sheetOf = t => t.closest('#modalRoot .sheet') || (t.closest('.sidebar.open'));
+  document.addEventListener('touchstart', e => {
+    el = null;
+    if (!phone.matches || e.touches.length > 1) return;
+    const s = sheetOf(e.target), t = e.touches[0];
+    if (!s || e.target.closest('input, select, textarea, .cat-list')) return;
+    if (t.clientY - s.getBoundingClientRect().top > 44 && s.scrollTop > 0) return;
+    el = s; x0 = t.clientX; y0 = t.clientY; dy = 0; t0 = e.timeStamp; pulling = false;
+  }, { passive: true });
+  document.addEventListener('touchmove', e => {
+    if (!el) return;
+    dy = e.touches[0].clientY - y0;
+    if (!pulling) {
+      if (Math.abs(e.touches[0].clientX - x0) > Math.abs(dy) || dy < -4) { el = null; return; } // sideways, or scrolling the sheet
+      if (dy < 8) return;
+      pulling = true; el.style.transition = 'none'; el.style.animation = 'none';
+    }
+    if (e.cancelable) e.preventDefault();
+    el.style.transform = `translateY(${Math.max(0, dy - 8)}px)`;
+  }, { passive: false });
+  const end = e => {
+    if (!el || !pulling) { el = null; return; }
+    const s = el, close = e.type === 'touchend' && (dy > Math.min(160, s.offsetHeight * .35) || (dy > 40 && dy / (e.timeStamp - t0) > .6));
+    el = null;
+    s.style.transition = '';
+    if (!close || !s.classList.contains('sidebar')) s.style.transition = 'transform .3s cubic-bezier(.32, .72, 0, 1)';
+    if (close && s.classList.contains('sidebar')) { s.style.transform = ''; s.classList.remove('open'); return; }
+    if (close) requestClose();
+    if (s.classList.contains('modal')) s.style.transform = 'none'; // not closed (or "keep typing"): it springs back
+  };
+  document.addEventListener('touchend', end); document.addEventListener('touchcancel', end);
+  // while typing, the keyboard needs the room of the tab bar
+  const box = t => t.matches && t.matches('input:not([type=checkbox]):not([type=date]):not([type=month]), textarea');
+  document.addEventListener('focusin', e => document.body.classList.toggle('typing', touchOnly && box(e.target)));
+  document.addEventListener('focusout', () => document.body.classList.remove('typing'));
+})();
+// the title of a phone page shrinks into the bar once the page is scrolled
+addEventListener('scroll', () => { const down = scrollY > 12; if (down !== document.body.classList.contains('scrolled')) document.body.classList.toggle('scrolled', down); }, { passive: true });
 
 // Android back button: close the popup or menu first, then go back a page, then leave the app
 if (isApp) {
@@ -1542,12 +1601,25 @@ function daySummaryText(date, f) {
   return lines.filter(Boolean).join('\n');
 }
 
+// the button's picture turns into a tick for a moment
+let pressed = null;
+document.addEventListener('click', e => { pressed = e.target.closest('button'); }, true);
+function showDone(b) {
+  const ic = b && b.querySelector('.ic');
+  if (!ic || ic.classList.contains('swapped')) return;
+  const old = ic.outerHTML;
+  ic.outerHTML = icon('check', 'swapped');
+  setTimeout(() => { const now = b.querySelector('.ic'); if (now) { now.outerHTML = old; b.querySelector('.ic').classList.add('swapped'); setTimeout(() => { const i = b.querySelector('.ic'); if (i) i.classList.remove('swapped'); }, 400); } }, 1600);
+}
+
 async function copyText(text) {
+  const b = pressed;
   try { await navigator.clipboard.writeText(text); }
   catch (e) {
     const t = document.createElement('textarea');
     t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove();
   }
+  showDone(b);
   toast('Copied – paste it in WhatsApp');
 }
 
@@ -1973,9 +2045,7 @@ function pageExpenses() {
   return `${periodPicker(UI.expPeriod)}
     <div class="stats">
       ${stat('Total expenses', money(monthTotal), 'accent', `${inR.length} entries`)}
-      ${stat('Repairs & maintenance', money(byCat['Repairs & Maintenance'] || 0))}
-      ${stat('License renewals', money(byCat['License Renewal'] || 0))}
-      ${stat('Vendor bills', money(sum(inR.filter(e => e.vendorId), e => e.amount)))}
+      ${[['Repairs & maintenance', byCat['Repairs & Maintenance']], ['License renewals', byCat['License Renewal']], ['Vendor bills', sum(inR.filter(e => e.vendorId), e => e.amount)]].map(([l, a]) => a ? stat(l, money(a)) : '').join('')}
     </div>
     <div class="grid g-main">
       <div class="card"><h2>${r.title}</h2>
@@ -2046,9 +2116,9 @@ function vendorLedger(vid) {
     <div class="stats">${stat('Total bills', money(b.billed))}${stat('Total paid', money(b.paid))}${stat('Pending', money(b.pending), b.pending > 0 ? 'bad' : 'good')}</div>
     <div class="row" style="margin-bottom:10px">
       <button ${act(() => vendorPaymentModal(vid, reopen))}>Record payment</button>
-      <button class="ghost" ${act(() => expenseModal(null, { vendorId: vid, after: reopen }))}>+ Add bill</button>
-      <span class="spacer" style="flex:1"></span><button class="ghost" ${act(closeModal)}>Close</button></div>
-    ${table(['Date', 'Details', { t: 'Bill', cls: 'num' }, { t: 'Paid', cls: 'num' }, { t: 'Balance', cls: 'num' }, ''], rows, 'No bills or payments yet', 'entries ledger')}`, true);
+      <button class="ghost" ${act(() => expenseModal(null, { vendorId: vid, after: reopen }))}>+ Add bill</button></div>
+    ${table(['Date', 'Details', { t: 'Bill', cls: 'num' }, { t: 'Paid', cls: 'num' }, { t: 'Balance', cls: 'num' }, ''], rows, 'No bills or payments yet', 'entries ledger')}
+    <div class="actions">${sheetEdit(() => vendorModal(v), () => deleteVendor(v))}<button class="ghost" ${act(closeModal)}>Close</button></div>`, true);
 }
 
 function pageVendors() {
@@ -2061,10 +2131,10 @@ function pageVendors() {
   const rows = list.map(x => `<tr class="clickable" data-k="${x.v.id}" ${act(() => vendorLedger(x.v.id))}>
     <td>${who(face(S.vendors, x.v.id), `<b>${esc(x.v.name)}</b>${x.v.note ? `<br><small class="muted">${esc(x.v.note)}</small>` : ''}`)}</td><td>${esc(x.v.phone)}</td>
     <td class="num">${money(x.month)}</td><td class="num">${money(x.paidIn)}</td><td class="num muted">${money(x.billed)}</td><td class="num muted">${money(x.paid)}</td>
-    <td class="num"><b class="${x.pending > 0 ? 'neg' : ''}">${money(x.pending)}</b></td>
+    <td class="num c-amt"><b class="${x.pending > 0 ? 'neg' : ''}">${money(x.pending)}</b></td>
     <td class="num"><button class="link" ${act((el, ev) => { ev.stopPropagation(); vendorModal(x.v); })}>Edit</button>
-      <button class="link del" aria-label="Delete" title="Delete" ${act((el, ev) => { ev.stopPropagation(); deleteVendor(x.v); })}>${icon('x')}</button></td></tr>`);
-  if (list.length) rows.push(`<tr class="total"><td colspan="2">Total</td><td class="num">${money(sum(list, x => x.month))}</td><td class="num">${money(sum(list, x => x.paidIn))}</td><td class="num">${money(sum(list, x => x.billed))}</td><td class="num">${money(sum(list, x => x.paid))}</td><td class="num">${money(sum(list, x => x.pending))}</td><td></td></tr>`);
+      <button class="link del" aria-label="Delete" title="Delete" ${act((el, ev) => { ev.stopPropagation(); deleteVendor(x.v); })}>${icon('x')}</button>${icon('right', 'chev')}</td></tr>`);
+  if (list.length) rows.push(`<tr class="total"><td colspan="2">Total</td><td class="num">${money(sum(list, x => x.month))}</td><td class="num">${money(sum(list, x => x.paidIn))}</td><td class="num">${money(sum(list, x => x.billed))}</td><td class="num">${money(sum(list, x => x.paid))}</td><td class="num c-amt">${money(sum(list, x => x.pending))}</td><td></td></tr>`);
   return `${periodPicker(UI.vendorPeriod)}
     <div class="stats">
       ${stat('Bills in period', money(sum(list, x => x.month)), 'accent', r.title)}
@@ -2072,8 +2142,8 @@ function pageVendors() {
       ${stat('Pending now (all time)', money(sum(list, x => Math.max(0, x.pending))), sum(list, x => x.pending) > 0 ? 'bad' : '')}
     </div>
     <div class="card"><h2>All vendors</h2>
-    <p class="hint">Click a vendor to see every bill and payment and to record a payment. Add vendor bills from the Expenses page or Daily Entry by choosing the vendor.</p>
-    ${table(['Vendor', 'Phone', { t: 'Bills in period', cls: 'num' }, { t: 'Paid in period', cls: 'num' }, { t: 'All bills', cls: 'num' }, { t: 'All paid', cls: 'num' }, { t: 'Pending', cls: 'num' }, ''], rows, 'No vendors yet – add your first vendor', 'people')}</div>`;
+    <p class="hint">${touchOnly ? 'Tap' : 'Click'} a vendor to see every bill and payment and to record a payment. Add vendor bills from the Expenses page or Daily Entry by choosing the vendor.</p>
+    ${table(['Vendor', 'Phone', { t: 'Bills in period', cls: 'num' }, { t: 'Paid in period', cls: 'num' }, { t: 'All bills', cls: 'num' }, { t: 'All paid', cls: 'num' }, { t: 'Pending', cls: 'num' }, ''], rows, 'No vendors yet – add your first vendor', 'people brief')}</div>`;
 }
 
 function deleteVendor(v) {
@@ -2151,15 +2221,31 @@ function helperTxModal(h, type) {
   });
 }
 
+/* everything about one helper this month, with all the buttons */
+function helperSheet(h) {
+  const ym = UI.helperMonth, m = helperMonth(h, ym);
+  const facts = [esc(h.phone || ''), h.from && 'since ' + fmtDate(h.from), h.till && 'left ' + fmtDate(h.till)].filter(Boolean).join(' · ');
+  openModal(`<h3>${face(S.helpers, h.id)}${esc(h.name)}</h3>
+    ${facts ? `<p class="hint" style="margin:-8px 0 14px">${facts}</p>` : ''}
+    <p class="sub-title">${monthName(ym)}</p>
+    <div class="stats">${stat('Monthly salary', money(m.salary))}${stat('Bonuses', money(m.bonus))}${stat('Salary paid', money(m.paid))}${stat('Salary due', money(m.due), m.due > 0 ? 'bad' : 'good')}</div>
+    <div class="row">
+      <button ${act(() => helperTxModal(h, 'salary'))}>Pay salary</button>
+      <button class="ghost" ${act(() => helperTxModal(h, 'bonus'))}>+ Give bonus</button></div>
+    <div class="actions">${sheetEdit(() => helperModal(h), () => deleteHelper(h))}<button class="ghost" ${act(closeModal)}>Close</button></div>`);
+}
+// Edit and Delete of the person or vendor a sheet is about
+const sheetEdit = (edit, del) => `<button class="ghost danger" ${act(() => { closeModal(); del(); })}>Delete</button><button class="ghost" ${act(edit)}>Edit</button>`;
+
 function pageHelpers() {
   const P = UI.helperPeriod, r = periodRange(P);
   setTools(`<button ${act(() => helperModal())}>+ Add helper</button>`);
   const actions = h => `<td class="num" style="white-space:nowrap">
         <button class="sm ghost" ${act(() => helperTxModal(h, 'bonus'))}>+ Bonus</button>
-        <button class="sm" ${act(() => helperTxModal(h, 'salary'))}>Pay</button>
+        <button class="sm keep" ${act(() => helperTxModal(h, 'salary'))}>Pay</button>
         <button class="link" ${act(() => helperModal(h))}>Edit</button>
         <button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteHelper(h))}>${icon('x')}</button></td>`;
-  const person = h => `<td>${who(face(S.helpers, h.id), `<b>${esc(h.name)}</b><br><small class="muted">${[esc(h.phone || ''), h.from && 'since ' + fmtDate(h.from), h.till && 'left ' + fmtDate(h.till)].filter(Boolean).join(' · ')}</small>`)}</td>`;
+  const person = h => `<td>${who(face(S.helpers, h.id), `<b>${esc(h.name)}</b><br><small class="muted">${[esc(h.phone || ''), h.from && `<span class="wide-only">since ${fmtDate(h.from)}</span>`, h.till && 'left ' + fmtDate(h.till)].filter(Boolean).join('<span class="wide-only"> · </span>')}</small>`)}</td>`;
   let sheet, tx;
 
   if (P.mode === 'month') {
@@ -2167,15 +2253,15 @@ function pageHelpers() {
     const ym = UI.helperMonth = P.month;
     const rows = S.helpers.map(h => {
       const m = helperMonth(h, ym);
-      return `<tr data-k="${h.id}">${person(h).replace('</b>', helperActiveInMonth(h, ym) ? '</b>' : '</b> <span class="pill">not working this month</span>')}
+      return `<tr class="clickable" data-k="${h.id}" ${act(() => helperSheet(h))}>${person(h).replace('</b>', helperActiveInMonth(h, ym) ? '</b>' : '</b> <span class="pill">not working this month</span>')}
         <td class="num">${money(m.salary)}</td><td class="num">${money(m.bonus)}</td><td class="num">${money(m.salary + m.bonus)}</td>
-        <td class="num">${money(m.paid)}</td><td class="num"><b class="${m.due > 0 ? 'neg' : ''}">${money(m.due)}</b></td>${actions(h)}</tr>`;
+        <td class="num">${money(m.paid)}</td><td class="num c-amt"><b class="${m.due > 0 ? 'neg' : ''}">${money(m.due)}</b></td>${actions(h)}</tr>`;
     });
     const ms = S.helpers.map(h => helperMonth(h, ym));
-    if (S.helpers.length) rows.push(`<tr class="total"><td>Total</td><td class="num">${money(sum(ms, m => m.salary))}</td><td class="num">${money(sum(ms, m => m.bonus))}</td><td class="num">${money(sum(ms, m => m.salary + m.bonus))}</td><td class="num">${money(sum(ms, m => m.paid))}</td><td class="num">${money(sum(ms, m => m.due))}</td><td></td></tr>`);
+    if (S.helpers.length) rows.push(`<tr class="total"><td>Total</td><td class="num">${money(sum(ms, m => m.salary))}</td><td class="num">${money(sum(ms, m => m.bonus))}</td><td class="num">${money(sum(ms, m => m.salary + m.bonus))}</td><td class="num">${money(sum(ms, m => m.paid))}</td><td class="num c-amt">${money(sum(ms, m => m.due))}</td><td></td></tr>`);
     sheet = `<div class="card"><h2>Salary sheet · ${monthName(ym)}</h2>
       <p class="hint">Bonus is paid daily and added to the day's expenses. Salary and advances are counted against the month you choose when paying. "Due" = monthly salary − paid.</p>
-      ${table(['Helper', { t: 'Monthly salary', cls: 'num' }, { t: 'Bonuses', cls: 'num' }, { t: 'Total earned', cls: 'num' }, { t: 'Salary paid', cls: 'num' }, { t: 'Salary due', cls: 'num' }, ''], rows, 'No helpers yet', 'people')}</div>`;
+      ${table(['Helper', { t: 'Monthly salary', cls: 'num' }, { t: 'Bonuses', cls: 'num' }, { t: 'Total earned', cls: 'num' }, { t: 'Salary paid', cls: 'num' }, { t: 'Salary due', cls: 'num' }, ''], rows, 'No helpers yet', 'people brief')}</div>`;
     tx = S.helperTx.filter(t => t.type === 'bonus' ? t.date.startsWith(ym) : (t.month || t.date.slice(0, 7)) === ym);
   } else {
     // a week or any dates: what each helper was given in those days
@@ -2187,12 +2273,12 @@ function pageHelpers() {
       return { bonus: k('bonus'), salary: k('salary'), advance: k('advance') };
     };
     const gs = S.helpers.map(got);
-    const rows = S.helpers.map((h, i) => `<tr data-k="${h.id}">${person(h)}<td class="num">${money(gs[i].bonus)}</td><td class="num">${money(gs[i].salary)}</td>
-      <td class="num">${money(gs[i].advance)}</td><td class="num"><b>${money(gs[i].bonus + gs[i].salary + gs[i].advance)}</b></td>${actions(h)}</tr>`);
-    if (S.helpers.length) rows.push(`<tr class="total"><td>Total</td><td class="num">${money(sum(gs, g => g.bonus))}</td><td class="num">${money(sum(gs, g => g.salary))}</td><td class="num">${money(sum(gs, g => g.advance))}</td><td class="num">${money(sum(gs, g => g.bonus + g.salary + g.advance))}</td><td></td></tr>`);
+    const rows = S.helpers.map((h, i) => `<tr class="clickable" data-k="${h.id}" ${act(() => helperSheet(h))}>${person(h)}<td class="num">${money(gs[i].bonus)}</td><td class="num">${money(gs[i].salary)}</td>
+      <td class="num">${money(gs[i].advance)}</td><td class="num c-amt"><b>${money(gs[i].bonus + gs[i].salary + gs[i].advance)}</b></td>${actions(h)}</tr>`);
+    if (S.helpers.length) rows.push(`<tr class="total"><td>Total</td><td class="num">${money(sum(gs, g => g.bonus))}</td><td class="num">${money(sum(gs, g => g.salary))}</td><td class="num">${money(sum(gs, g => g.advance))}</td><td class="num c-amt">${money(sum(gs, g => g.bonus + g.salary + g.advance))}</td><td></td></tr>`);
     sheet = `<div class="card"><h2>Paid to helpers · ${esc(r.title)}</h2>
       <p class="hint">Everything given to each helper in these days. Choose <b>Monthly</b> to see the salary still due for a month.</p>
-      ${table(['Helper', { t: 'Bonuses', cls: 'num' }, { t: 'Salary', cls: 'num' }, { t: 'Advances', cls: 'num' }, { t: 'Total paid', cls: 'num' }, ''], rows, 'No helpers yet', 'people')}</div>`;
+      ${table(['Helper', { t: 'Bonuses', cls: 'num' }, { t: 'Salary', cls: 'num' }, { t: 'Advances', cls: 'num' }, { t: 'Total paid', cls: 'num' }, ''], rows, 'No helpers yet', 'people brief')}</div>`;
     tx = S.helperTx.filter(inR);
   }
 
@@ -2461,9 +2547,9 @@ function customerLedger(cid) {
     <div class="stats">${stat('Total credit taken', money(b.credit))}${stat('Total paid', money(b.paid))}${stat('Left to pay', money(b.pending), b.pending > 0 ? 'bad' : 'good')}</div>
     <div class="row" style="margin-bottom:10px">
       <button ${act(() => creditTxModal(cid, 'payment', reopen))}>Record payment</button>
-      <button class="ghost" ${act(() => creditTxModal(cid, 'credit', reopen))}>+ Give credit</button>
-      <span style="flex:1"></span><button class="ghost" ${act(closeModal)}>Close</button></div>
-    ${table(['Date', 'Details', { t: 'Credit', cls: 'num' }, { t: 'Paid', cls: 'num' }, { t: 'Balance', cls: 'num' }, ''], rows, 'No entries yet', 'entries ledger')}`, true);
+      <button class="ghost" ${act(() => creditTxModal(cid, 'credit', reopen))}>+ Give credit</button></div>
+    ${table(['Date', 'Details', { t: 'Credit', cls: 'num' }, { t: 'Paid', cls: 'num' }, { t: 'Balance', cls: 'num' }, ''], rows, 'No entries yet', 'entries ledger')}
+    <div class="actions">${sheetEdit(() => customerModal(c), () => deleteCustomer(c))}<button class="ghost" ${act(closeModal)}>Close</button></div>`, true);
 }
 
 function pageCredit() {
@@ -2474,12 +2560,12 @@ function pageCredit() {
     givenIn: sum(inR.filter(t => t.customerId === c.id && t.type === 'credit'), t => t.amount),
     paidIn: sum(inR.filter(t => t.customerId === c.id && t.type === 'payment'), t => t.amount) })).sort((a, b) => b.pending - a.pending);
   const rows = list.map(x => `<tr class="clickable" data-k="${x.c.id}" ${act(() => customerLedger(x.c.id))}>
-    <td>${who(face(S.customers, x.c.id), `<b>${esc(x.c.name)}</b>${x.c.note ? `<br><small class="muted">${esc(x.c.note)}</small>` : ''}`)}</td><td>${esc(x.c.phone)}</td>
+    <td>${who(face(S.customers, x.c.id), `<b>${esc(x.c.name)}</b>${x.c.note ? `<br><small class="muted">${esc(x.c.note)}</small>` : ''}<small class="muted brief-only">${x.lastPay ? `Paid ${money(x.lastPay.amount)} · ${fmtDate(x.lastPay.date).replace(' ' + today().slice(0, 4), '')}` : 'No payment yet'}</small>`)}</td><td>${esc(x.c.phone)}</td>
     <td class="num">${money(x.givenIn)}</td><td class="num">${money(x.paidIn)}</td>
     <td class="num muted">${money(x.credit)}</td><td class="num muted">${money(x.paid)}</td>
-    <td class="num"><b class="${x.pending > 0 ? 'neg' : ''}">${money(x.pending)}</b></td>
+    <td class="num c-amt"><b class="${x.pending > 0 ? 'neg' : ''}">${money(x.pending)}</b></td>
     <td>${x.lastPay ? `${fmtDate(x.lastPay.date)} · ${money(x.lastPay.amount)}` : '<span class="muted">never</span>'}</td>
-    <td class="num" style="white-space:nowrap"><button class="sm" ${act((el, ev) => { ev.stopPropagation(); creditTxModal(x.c.id, 'payment'); })}>Payment</button>
+    <td class="num" style="white-space:nowrap"><button class="sm keep" ${act((el, ev) => { ev.stopPropagation(); creditTxModal(x.c.id, 'payment'); })}>Payment</button>
       <button class="sm ghost" ${act((el, ev) => { ev.stopPropagation(); creditTxModal(x.c.id, 'credit'); })}>+ Credit</button>
       <button class="link" ${act((el, ev) => { ev.stopPropagation(); customerModal(x.c); })}>Edit</button>
       <button class="link del" aria-label="Delete" title="Delete" ${act((el, ev) => { ev.stopPropagation(); deleteCustomer(x.c); })}>${icon('x')}</button></td></tr>`);
@@ -2492,8 +2578,8 @@ function pageCredit() {
       ${stat('Collected', money(sum(inR.filter(t => t.type === 'payment'), t => t.amount)), '', r.title)}
     </div>
     <div class="card"><h2>Regular customers</h2>
-    <p class="hint">Click a customer to see every credit and payment with dates and the running balance.</p>
-    ${table(['Customer', 'Phone', { t: 'Credit in period', cls: 'num' }, { t: 'Paid in period', cls: 'num' }, { t: 'All credit', cls: 'num' }, { t: 'All paid', cls: 'num' }, { t: 'Left to pay', cls: 'num' }, 'Last payment', ''], rows, 'No customers yet', 'people')}</div>`;
+    <p class="hint">${touchOnly ? 'Tap' : 'Click'} a customer to see every credit and payment with dates and the running balance.</p>
+    ${table(['Customer', 'Phone', { t: 'Credit in period', cls: 'num' }, { t: 'Paid in period', cls: 'num' }, { t: 'All credit', cls: 'num' }, { t: 'All paid', cls: 'num' }, { t: 'Left to pay', cls: 'num' }, 'Last payment', ''], rows, 'No customers yet', 'people brief')}</div>`;
 }
 
 function deleteCustomer(c) {
@@ -2544,10 +2630,10 @@ function itemSummary(list) {
 function pageItems() {
   const d = UI.itemDate, r = periodRange(UI.itemPeriod);
   const go = v => { UI.itemDate = v; render(); };
-  setTools(`<button class="ghost icon-btn" aria-label="Previous day" title="Previous day" ${act(() => go(addDays(d, -1)))}>${icon('left')}</button>
+  const dayPicker = `<div class="row day-pick no-print"><button class="ghost icon-btn" aria-label="Previous day" title="Previous day" ${act(() => go(addDays(d, -1)))}>${icon('left')}</button>
     <input type="date" aria-label="Day" value="${d}" class="when" ${onChange(el => el.value && go(el.value))}>
-    <button class="ghost icon-btn" aria-label="Next day" title="Next day" ${act(() => go(addDays(d, 1)))}>${icon('right')}</button>
-    <button class="own" ${act(() => { UI.date = d; location.hash = 'daily'; })}>Enter quantities</button>`);
+    <button class="ghost icon-btn" aria-label="Next day" title="Next day" ${act(() => go(addDays(d, 1)))}>${icon('right')}</button></div>`;
+  setTools(`<button ${act(() => { UI.date = d; location.hash = 'daily'; })}>Enter quantities</button>`);
 
   const day = itemSummary(S.itemSales.filter(x => x.date === d));
   const dayRows = day.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${r.qty}</td><td class="num">${money(r.qty ? r.amount / r.qty : 0)}</td><td class="num">${money(r.amount)}</td></tr>`);
@@ -2564,12 +2650,11 @@ function pageItems() {
     <td class="num"><button class="link" ${act(() => itemModal(it))}>Edit</button>
     <button class="link del" aria-label="Delete" title="Delete" ${act(() => confirmDel('menu item ' + it.name, () => { S.items = S.items.filter(x => x !== it); }))}>${icon('x')}</button></td></tr>`);
 
-  return `${periodPicker(UI.itemPeriod)}
-  <div class="grid g2">
+  return `<div class="grid g2">
     <div>
-      <div class="card"><h2>Items sold · ${fmtDay(d)}</h2>
+      <div class="card"><h2>Items sold · ${fmtDay(d)}</h2>${dayPicker}
         ${table(['Item', { t: 'Qty', cls: 'num' }, { t: 'Rate', cls: 'num' }, { t: 'Amount', cls: 'num' }], dayRows, 'No item quantities entered for this day')}</div>
-      <div class="card"><h2>Summary · ${r.title}</h2>
+      <div class="card"><h2>Summary · ${r.title}</h2>${periodPicker(UI.itemPeriod)}
         ${table(['Item', { t: 'Total qty', cls: 'num' }, { t: 'Days sold', cls: 'num' }, { t: 'Avg / day', cls: 'num' }, { t: 'Amount', cls: 'num' }, { t: '%', cls: 'num' }], monRows, 'No item sales in this period')}</div>
     </div>
     <div class="card"><h2>Menu items<span class="spacer"></span><button class="sm" ${act(() => itemModal())}>+ Add item</button></h2>
@@ -2653,7 +2738,7 @@ function pageBills() {
     <div class="meta"><b title="${esc(f.title)}">${esc(f.title || f.name)}</b>
       <span class="muted">${fmtDate(f.date)}</span><br><span class="pill">${esc(f.category)}</span></div></div>`).join('');
   return `${periodPicker(UI.billPeriod, { all: true })}
-  <div class="card">
+  <div class="card"><h2>Files</h2>
     <p class="hint">Bills attached to expenses appear here automatically. Upload licenses, agreements and other papers with the button above.</p>
     <div class="row no-print" style="margin-bottom:14px;max-width:640px">
       <div class="field"><label>Category</label><select ${onChange(el => { F.cat = el.value; render(); })}><option value="">All</option>
@@ -2661,7 +2746,7 @@ function pageBills() {
       <div class="field"><label>Search</label><input type="search" aria-label="Search" autocomplete="off" value="${esc(F.q)}" placeholder="Title or file name" ${onChange(el => { F.q = el.value.trim(); render(); })}></div>
       ${F.cat || F.q || UI.billPeriod.mode !== 'all' ? `<button class="ghost" ${act(() => { UI.billFilter = { cat: '', q: '' }; UI.billPeriod = newPeriod('all'); render(); })}>Clear</button>` : ''}
     </div>
-    <p class="muted" style="margin:0 0 10px">${list.length} file(s) shown · ${S.files.length} total · ${totalKB > 1024 ? (totalKB / 1024).toFixed(1) + ' MB' : totalKB.toFixed(0) + ' KB'} stored</p>
+    ${!S.files.length ? '' : `<p class="muted" style="margin:0 0 10px">${list.length === S.files.length ? `${list.length} ${list.length === 1 ? 'file' : 'files'}` : `${list.length} of ${S.files.length} files`} · ${totalKB > 1024 ? (totalKB / 1024).toFixed(1) + ' MB' : totalKB.toFixed(0) + ' KB'}</p>`}
     ${list.length ? `<div class="files">${cards}</div>` : `<div class="empty"><span class="mark">${icon('bills')}</span>No files yet</div>`}</div>`;
 }
 
@@ -2932,7 +3017,7 @@ function pageSettings() {
     : isApp || isIOS ? `<p>All data is saved on this phone${cloud.on() ? ' and copied to the cloud' : ''}. ${cloud.on() ? 'If the phone is lost, sign in on the new phone and everything comes back.' : '<b>Turn on cloud sync above, or take a backup every week</b> – if the app is uninstalled, a backup is the only way to get the data back.'}</p>`
     : `<p>All data is saved inside this browser on this computer. <b>Take a backup at least once a week</b> and keep the file on a pen drive, Google Drive or WhatsApp to yourself.
         If the browser data is cleared, a backup is the only way to get it back.</p>`}
-        <p class="muted">Last backup: ${lb ? new Date(lb).toLocaleString('en-IN') : 'never'}</p>
+        <p class="muted">Last backup: ${lb ? fmtDate(iso(new Date(lb))) : 'never'}</p>
         <div class="row">
           <button ${act(exportBackup)}>Download backup</button>
           <label class="btn ghost">Restore from backup<input type="file" ${isApp ? '' : 'accept=".json,application/json"'} hidden ${restoreK}></label>

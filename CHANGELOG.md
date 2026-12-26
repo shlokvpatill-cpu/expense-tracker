@@ -2,6 +2,23 @@
 
 What changed in each version of the Expense Tracker. Newest first.
 
+## 2.0.0 – 26 Dec 2026 – A redesign after Apple's guidelines
+**A calmer look**
+- Black and grey in the dark theme, softer Steel in the light one. The page's colour is kept for money, icons and the one card that matters.
+- Large page titles, smooth corners, round buttons and frosted bars. Text follows the text size chosen on an iPhone.
+- When a figure changes, only its changed digits roll. The copy button turns into a tick.
+
+**On the phone**
+- **A tab bar at the bottom:** Dashboard, Daily, Expenses and Credit are one tap away. "More" opens all pages.
+- **Popups are sheets:** pull one down to close it.
+- **Shorter lists:** a customer, vendor or helper takes one line, with the amount and the button used most. Tap the name for everything else.
+
+**Everywhere**
+- Explanations wait behind a small "?" next to the title.
+- Expenses shows Repairs, License renewals and Vendor bills only when there is an amount.
+- Item Sales has its day and its month next to the table they change.
+- Tap or click a helper to see the month's salary, bonuses and what is due.
+
 ## 1.9.0 – 23 Dec 2026 – A new look: Steel theme, graphs and the fish logo
 **A new look**
 - **Colours that mean something:** every page has its own colour and icon, and each kind of money keeps one colour everywhere: business blue, costs coral, owners violet, emergency fund amber, what is left green.

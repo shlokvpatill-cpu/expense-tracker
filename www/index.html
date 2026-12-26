@@ -45,7 +45,6 @@
     </aside>
     <main class="main">
       <div class="topbar">
-        <button class="ghost menu-btn" id="menuBtn" aria-label="Open menu" aria-controls="sidebar"></button>
         <span id="pageIcon" aria-hidden="true"></span>
         <div class="title"><h1 id="pageTitle">Dashboard</h1><p id="pageSub"></p></div>
         <button class="ghost sm sync-btn" id="syncBtn" hidden></button>
@@ -54,6 +53,14 @@
       <div id="view"></div>
     </main>
   </div>
+  <!-- phones: the pages used most, always under the thumb; "More" opens the full menu -->
+  <nav class="tabbar no-print" id="tabbar" aria-label="Main pages">
+    <a href="#dashboard">Dashboard</a>
+    <a href="#daily">Daily</a>
+    <a href="#expenses">Expenses</a>
+    <a href="#credit">Credit</a>
+    <button type="button" id="menuBtn" aria-label="More – open menu" aria-controls="sidebar"></button>
+  </nav>
   <div id="modalRoot"></div>
   <script src="capacitor.js"></script>
   <script src="sync.js"></script>

@@ -20,6 +20,8 @@ const ICONS = {
   reports: '<path d="M4 4.500V18a1.500 1.500 0 0 0 1.500 1.500H20M7.500 14.500l3.600-4.300 3 2.600 5.400-6.300M16 6.500h3.500V10"/>',
   settings: '<path d="M4 7h8.500M17.500 7H20M4 17h2.500M11.500 17H20"/><circle cx="15" cy="7" r="2.500"/><circle cx="9" cy="17" r="2.500"/>',
   // actions
+  more: '<circle cx="5.500" cy="12" r="1.200"/><circle cx="12" cy="12" r="1.200"/><circle cx="18.500" cy="12" r="1.200"/>',
+  help: '<circle cx="12" cy="12" r="8.500"/><path d="M9.700 9.500a2.400 2.400 0 1 1 3.400 2.200c-.8.4-1.100.8-1.100 1.700M12 16.300v.1"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   x: '<path d="M6.500 6.500l11 11M17.500 6.500l-11 11"/>',
   check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>',
@@ -63,7 +65,8 @@ const icon = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" ari
 const HUE = { dashboard: 'indigo', daily: 'blue', expenses: 'coral', vendors: 'orange', helpers: 'sky', owners: 'violet', fund: 'amber', credit: 'pink', items: 'teal', bills: 'slate', reports: 'green', settings: 'slate' };
 // the side menu: each page's icon has the page's own name
 document.querySelectorAll('#nav a').forEach(a => { const p = a.getAttribute('href').slice(1); a.insertAdjacentHTML('afterbegin', icon(p, 'h-' + HUE[p])); });
-document.getElementById('menuBtn').innerHTML = icon('menu');
+document.getElementById('menuBtn').innerHTML = icon('more') + '<span>More</span>';
+document.querySelectorAll('#tabbar a').forEach(a => { a.innerHTML = icon(a.hash.slice(1)) + `<span>${a.textContent}</span>`; });
 
 /* a picture on a soft tint of its colour */
 const mark = (pic, hue) => `<span class="mark h-${hue}" aria-hidden="true">${icon(pic)}</span>`;
@@ -150,9 +153,21 @@ const Motion = (() => {
       const key = scope + '|' + el.dataset.roll, text = el.textContent.trim(), html = el.innerHTML, to = readNum(text), from = shown.get(key);
       shown.set(key, to);
       if (from == null || to == null || from === to) return;
-      const big = !!el.querySelector('.cur'), whole = Number.isInteger(from) && Number.isInteger(to);
-      const say = n => { n = whole ? Math.round(n) : n; return text.includes('₹') ? (big ? bigMoney(n) : money(n)) : Math.round(n) + (text.endsWith('%') ? '%' : ''); };
-      tween(GLIDE, p => { if (p === 1) el.innerHTML = html; else el.innerHTML = say(from + (to - from) * p); });
+      if (!on()) return;
+      // like a counter: only the digits that changed roll, upwards when the figure grows. The old digit is
+      // drawn by the style sheet, so the text itself is the new figure from the first moment
+      const old = (Math.abs(from).toLocaleString('en-IN', { maximumFractionDigits: 2 }).match(/\d/g) || []).reverse();
+      const spots = [], walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let t; (t = walk.nextNode());) for (let i = 0; i < t.data.length; i++) if (/\d/.test(t.data[i])) spots.push([t, i]);
+      let moved = 0;
+      spots.reverse().forEach(([t, i], at) => {
+        if (old[at] === t.data[i]) return;
+        const d = document.createElement('span'), n = document.createElement('i');
+        d.className = 'dg ' + (to > from ? 'up' : 'down'); d.dataset.o = old[at] || ''; d.style.setProperty('--wait', Math.min(moved++, 6) * 28 + 'ms');
+        n.textContent = t.data[i]; d.append(n);
+        t.splitText(i + 1); t.splitText(i).replaceWith(d);
+      });
+      setTimeout(() => { if (el.isConnected) el.innerHTML = html; }, 720);
     });
   }
 
