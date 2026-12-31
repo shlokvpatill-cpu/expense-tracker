@@ -72,6 +72,7 @@ document.querySelectorAll('#tabbar a').forEach(a => { a.innerHTML = icon(a.hash.
 const mark = (pic, hue) => `<span class="mark h-${hue}" aria-hidden="true">${icon(pic)}</span>`;
 /* the small picture next to a figure: found by what the figure is called */
 const MARKS = [
+  [/left to be paid/i, 'clock', 'coral'], [/^total taken|^taken in|received/i, 'out', 'orange'],
   [/margin/i, 'percent', 'indigo'], [/^put in ·/i, 'in', 'green'], [/^taken out/i, 'out', 'orange'], [/fund/i, 'fund', 'amber'],
   [/profit|left (in|after)|month end/i, 'reports', 'green'], [/owner/i, 'owners', 'violet'], [/collected$|paid/i, 'check', 'green'],
   [/pending|left to pay|to collect/i, 'clock', 'coral'], [/customers/i, 'helpers', 'pink'], [/credit/i, 'credit', 'pink'], [/repair/i, 'wrench', 'slate'],

@@ -600,7 +600,7 @@ function openModal(html, size) {
   const h = modal.querySelector('h3');
   if (h) { h.id = 'modalTitle'; modal.setAttribute('aria-labelledby', 'modalTitle'); }
   enhanceClickables(modal);
-  const first = document.querySelector('.modal input:not([type=file]):not([type=date]), .modal select');
+  const first = document.querySelector('.modal input:not([type=file]):not([type=date]):not([type=month]), .modal select');
   if (first) first.focus({ preventScroll: true }); // the popup may still be sliding in
 }
 function closeModal() {
@@ -783,6 +783,31 @@ function helperMonth(h, ym) {
   const bonus = sum(tx.filter(t => t.type === 'bonus' && t.date.startsWith(ym)), t => t.amount);
   const paid = sum(tx.filter(t => t.type !== 'bonus' && (t.month || t.date.slice(0, 7)) === ym), t => t.amount);
   return { salary, bonus, paid, due: salary - paid };
+}
+
+/* ---------- history of one person, month by month (newest first) ----------
+   Uses the same sums as the Helpers and Owners pages, so the figures always agree. */
+function bookMonths(extra = []) {
+  const seen = new Set([thisMonth(), ...extra]);
+  for (const k of ['sales', 'expenses', 'vendorPayments', 'helperTx', 'ownerTx', 'creditTx', 'fundTx']) for (const x of S[k]) if (x.date) seen.add(x.date.slice(0, 7));
+  return [...seen].filter(Boolean).sort().reverse();
+}
+const txMonth = t => t.month || t.date.slice(0, 7);
+function helperHistory(h) {
+  const tx = S.helperTx.filter(t => t.helperId === h.id);
+  const own = new Set(tx.map(t => t.type === 'bonus' ? t.date.slice(0, 7) : txMonth(t)));
+  // salary counts for every month worked since the accounts began (the first sales or helper entry), up to this month
+  const first = [...S.sales, ...S.helperTx].reduce((a, x) => x.date && x.date < a ? x.date : a, today()).slice(0, 7);
+  for (let ym = first; ym <= thisMonth(); ym = addMonths(ym, 1)) if (helperActiveInMonth(h, ym)) own.add(ym);
+  const months = [...own].sort().reverse()
+    .map(ym => { const m = helperMonth(h, ym); return { ym, ...m, got: m.paid + m.bonus }; });
+  return { months, paid: sum(months, m => m.paid), bonus: sum(months, m => m.bonus), got: sum(months, m => m.got), due: sum(months, m => m.due) };
+}
+function ownerHistory(o) {
+  const own = S.ownerTx.filter(t => t.ownerId === o.id && t.type === 'share').map(txMonth);
+  const months = bookMonths(own).map(ym => { const x = ownerShares(ym).rows.find(r => r.o === o); return { ym, ...x, got: x.drawn + x.sharePaid }; });
+  const pocket = ownerPocket(o.id), shareDue = sum(months, m => m.shareDue);
+  return { months, pocket, shareDue, drawn: sum(months, m => m.drawn), sharePaid: sum(months, m => m.sharePaid), got: sum(months, m => m.got), left: shareDue + pocket.unpaid };
 }
 
 // everything money was spent on, by name: the expense categories plus what the helpers were paid
@@ -2173,7 +2198,7 @@ function helperModal(h) {
 }
 
 /* change one bonus / helper payment / owner entry: wrong date, amount or person */
-function entryEditModal(t, kind) {
+function entryEditModal(t, kind, after) {
   const isHelper = kind === 'helper';
   const people = isHelper ? helperOptions() : ownerOptions();
   const fields = [
@@ -2187,7 +2212,7 @@ function entryEditModal(t, kind) {
   fields.push({ name: 'note', label: 'Note', value: t.note, cls: 'wide' });
   const what = { bonus: 'bonus', salary: 'salary payment', advance: 'advance', withdraw: 'amount taken', share: 'profit share', reimburse: 'repayment' }[t.type] || 'entry';
   formModal({
-    title: 'Edit ' + what, fields,
+    title: 'Edit ' + what, fields, after,
     onSave: async d => {
       if (!d.amount) return false;
       delete d.amountCalc;
@@ -2197,8 +2222,7 @@ function entryEditModal(t, kind) {
   });
 }
 
-function helperTxModal(h, type) {
-  const ym = UI.helperMonth;
+function helperTxModal(h, type, ym = UI.helperMonth, after) {
   const m = helperMonth(h, ym);
   const fields = [
     { name: 'date', label: 'Date', type: 'date', value: today(), required: true },
@@ -2212,7 +2236,7 @@ function helperTxModal(h, type) {
   formModal({
     title: (type === 'bonus' ? 'Daily bonus – ' : 'Pay salary – ') + h.name,
     note: type !== 'bonus' ? `<p class="hint" style="margin:0 0 12px">${monthName(ym)}: salary ${money(m.salary)}, already paid ${money(m.paid)}, due <b>${money(m.due)}</b></p>` : '',
-    fields,
+    fields, after,
     onSave: async d => {
       if (!d.amount) return false;
       S.helperTx.push({ id: uid(), helperId: h.id, type, month: d.month || d.date.slice(0, 7), ...d });
@@ -2221,18 +2245,92 @@ function helperTxModal(h, type) {
   });
 }
 
-/* everything about one helper this month, with all the buttons */
-function helperSheet(h) {
-  const ym = UI.helperMonth, m = helperMonth(h, ym);
-  const facts = [esc(h.phone || ''), h.from && 'since ' + fmtDate(h.from), h.till && 'left ' + fmtDate(h.till)].filter(Boolean).join(' · ');
-  openModal(`<h3>${face(S.helpers, h.id)}${esc(h.name)}</h3>
+/* ---------- history of one helper or owner ----------
+   The chosen month, the total and what is still to be paid; then every month (tap one to open it)
+   and the entries of the chosen month. */
+let allMonths = '';
+function historySheet({ id, title, facts, ym, open, stats, note = '', buttons, heads, months, monthRow, entries, edit, del }) {
+  const old = document.querySelector('#modalRoot .modal'), same = old && old.dataset.person === id;
+  const top = same ? old.scrollTop : 0, was = same && old.contains(document.activeElement) ? document.activeElement : null;
+  const back = was && (was.closest('tr[data-month]') ? 'tr.on' : was.getAttribute('aria-label') ? `[aria-label="${was.getAttribute('aria-label')}"]` : '');
+  if (!same) allMonths = '';
+  const few = 6, at = months.findIndex(m => m.ym === ym);
+  const shown = allMonths === id || at >= few ? months : months.slice(0, few);
+  const rows = shown.map(m => `<tr class="clickable ${m.ym === ym ? 'on' : ''}" data-month="${m.ym}" ${m.ym === ym ? 'aria-current="true"' : ''} ${act(() => open(m.ym))}>${monthRow(m)}</tr>`);
+  openModal(`<h3>${title}</h3>
     ${facts ? `<p class="hint" style="margin:-8px 0 14px">${facts}</p>` : ''}
-    <p class="sub-title">${monthName(ym)}</p>
-    <div class="stats">${stat('Monthly salary', money(m.salary))}${stat('Bonuses', money(m.bonus))}${stat('Salary paid', money(m.paid))}${stat('Salary due', money(m.due), m.due > 0 ? 'bad' : 'good')}</div>
-    <div class="row">
-      <button ${act(() => helperTxModal(h, 'salary'))}>Pay salary</button>
-      <button class="ghost" ${act(() => helperTxModal(h, 'bonus'))}>+ Give bonus</button></div>
-    <div class="actions">${sheetEdit(() => helperModal(h), () => deleteHelper(h))}<button class="ghost" ${act(closeModal)}>Close</button></div>`);
+    ${monthPicker(ym, open)}
+    <div class="stats" style="margin-top:12px">${stats}</div>
+    ${note ? `<p class="hint" style="margin:0 0 12px">${note}</p>` : ''}
+    <div class="row no-print">${buttons}</div>
+    <h4>Month by month</h4>
+    ${table(heads, rows, 'Nothing yet', 'people brief months')}
+    ${shown.length < months.length ? `<button class="link" ${act(() => { allMonths = id; open(ym); })}>Show all ${months.length} months</button>` : ''}
+    <h4>Entries · ${monthName(ym)}</h4>
+    ${table(['Date', 'Details', { t: 'Amount', cls: 'num' }, ''], entries, 'No entries in this month', 'entries')}
+    <div class="actions">${sheetEdit(edit, del)}<button class="ghost" ${act(closeModal)}>Close</button></div>`, true);
+  const modal = document.querySelector('#modalRoot .modal');
+  modal.dataset.person = id;
+  modal.querySelectorAll('table.people').forEach(titleCells);
+  if (same) {
+    modal.style.animation = 'none'; // only the figures change, the sheet stays where it is
+    modal.scrollTop = top;
+    const f = back && modal.querySelector(back);
+    if (f) f.focus({ preventScroll: true });
+  }
+}
+// one line of the entries, with its Edit and ✕
+function historyRow(t, pill, kind, reopen) {
+  const list = kind === 'helper' ? 'helperTx' : 'ownerTx';
+  return `<tr><td class="c-date">${fmtDate(t.date)}</td><td class="c-cat">${pill} ${esc(t.note)}</td><td class="num">${money(t.amount)}</td>
+    <td class="num" style="white-space:nowrap"><button class="link" ${act(() => entryEditModal(t, kind, reopen))}>Edit</button> <button class="link del" aria-label="Delete" title="Delete" ${act(() => undoable('entry of ' + money(t.amount), () => { S[list] = S[list].filter(x => x !== t); }, reopen))}>${icon('x')}</button></td></tr>`;
+}
+const monthCell = (ym, small) => `<td><b>${monthName(ym)}</b><small class="muted brief-only">${small}</small></td>`;
+
+function helperSheet(h, ym = UI.helperMonth) {
+  const H = helperHistory(h), m = helperMonth(h, ym), got = m.paid + m.bonus, reopen = () => helperSheet(h, ym);
+  const facts = [esc(h.phone || ''), num(h.salary) && money(h.salary) + ' a month', h.from && 'since ' + fmtDate(h.from), h.till && 'left ' + fmtDate(h.till)].filter(Boolean).join(' · ');
+  const tx = S.helperTx.filter(t => t.helperId === h.id && (t.type === 'bonus' ? t.date.slice(0, 7) : txMonth(t)) === ym).sort(byDateDesc);
+  historySheet({
+    id: h.id, title: face(S.helpers, h.id) + esc(h.name), facts, ym, open: m => helperSheet(h, m),
+    stats: stat('Received in ' + monthName(ym), money(got), '', `Salary ${money(m.paid)} · bonus ${money(m.bonus)}`)
+      + stat('Total received', money(H.got), '', `Salary ${money(H.paid)} · bonus ${money(H.bonus)}`)
+      + stat('Salary left to pay', money(H.due), H.due > 0 ? 'bad' : 'good', `${monthName(ym)}: ${money(m.due)}`),
+    buttons: `<button ${act(() => helperTxModal(h, 'salary', ym, reopen))}>Pay salary</button><button class="ghost" ${act(() => helperTxModal(h, 'bonus', ym, reopen))}>+ Give bonus</button>`,
+    heads: ['Month', { t: 'Salary', cls: 'num' }, { t: 'Salary paid', cls: 'num' }, { t: 'Bonuses', cls: 'num' }, { t: 'Salary due', cls: 'num' }, { t: 'Total received', cls: 'num' }, ''],
+    months: H.months,
+    monthRow: x => `${monthCell(x.ym, 'Salary due ' + money(x.due))}<td class="num">${money(x.salary)}</td><td class="num">${money(x.paid)}</td><td class="num">${money(x.bonus)}</td>
+      <td class="num"><b class="${x.due > 0 ? 'neg' : ''}">${money(x.due)}</b></td><td class="num c-amt"><b>${money(x.got)}</b></td><td class="num">${icon('right', 'chev')}</td>`,
+    entries: tx.map(t => historyRow(t, `<span class="pill ${t.type === 'bonus' ? 'accent' : t.type === 'advance' ? 'warn' : 'good'}">${t.type}</span>`, 'helper', reopen)),
+    edit: () => helperModal(h), del: () => deleteHelper(h)
+  });
+}
+
+function ownerSheet(o, ym = UI.ownerMonth) {
+  const H = ownerHistory(o), m = ownerShares(ym).rows.find(r => r.o === o), p = H.pocket, reopen = () => ownerSheet(o, ym);
+  const running = H.months.find(x => x.ym === thisMonth());
+  const inYm = x => x.date.startsWith(ym);
+  const tx = [
+    ...S.ownerTx.filter(t => t.ownerId === o.id && (t.type === 'share' ? txMonth(t) === ym : inYm(t))).map(t => ({ date: t.date,
+      html: historyRow(t, t.type === 'withdraw' ? '<span class="pill accent">Daily withdrawal</span>' : t.type === 'share' ? '<span class="pill good">Month-end share</span>' : '<span class="pill">Own pocket repaid</span>', 'owner', reopen) })),
+    ...[...p.exps.map(e => ({ ...e, text: e.category + (e.desc ? ' – ' + e.desc : '') })), ...p.vpays.map(v => ({ ...v, text: 'Paid vendor ' + nameOf(S.vendors, v.vendorId) }))].filter(inYm).map(x => ({ date: x.date,
+      html: `<tr><td class="c-date">${fmtDate(x.date)}</td><td class="c-cat"><span class="pill warn">Spent from own pocket</span> ${esc(x.text)}</td><td class="num">${money(x.amount)}</td><td class="num"></td></tr>` }))
+  ].sort(byDateDesc).map(x => x.html);
+  historySheet({
+    id: o.id, title: face(S.owners, o.id) + esc(o.name), facts: num(o.share) + '% of the month-end profit', ym, open: m => ownerSheet(o, m),
+    stats: stat('Taken in ' + monthName(ym), money(m.drawn + m.sharePaid), '', `Daily ${money(m.drawn)} · share ${money(m.sharePaid)}`)
+      + stat('Total taken', money(H.got), '', `Daily ${money(H.drawn)} · share ${money(H.sharePaid)}`)
+      + stat('Left to be paid', money(H.left), H.left > 0 ? 'bad' : '', `Profit share ${money(H.shareDue)} · own pocket ${money(p.unpaid)}`),
+    note: [H.left < -0.5 ? 'A minus means more was taken than was due.' : '', running && Math.abs(running.shareDue) > 0.5 ? `${monthName(thisMonth())} is still running: ${money(running.shareDue)} of what is left is its share so far, and it will change until the month ends.` : ''].filter(Boolean).join(' '),
+    buttons: `<button ${act(() => ownerTxModal('share', o.id, { amount: m.shareDue > 0 ? round2(m.shareDue) : '', month: ym }, reopen))}>Pay share</button>
+      <button class="ghost" ${act(() => ownerTxModal('withdraw', o.id, {}, reopen))}>+ Amount taken</button>
+      ${p.unpaid > 0 ? `<button class="ghost" ${act(() => ownerTxModal('reimburse', o.id, { amount: round2(p.unpaid) }, reopen))}>Repay own pocket</button>` : ''}`,
+    heads: ['Month', { t: 'Taken daily', cls: 'num' }, { t: 'Month-end share', cls: 'num' }, { t: 'Share paid', cls: 'num' }, { t: 'Share to pay', cls: 'num' }, { t: 'Total taken', cls: 'num' }, ''],
+    months: H.months,
+    monthRow: x => `${monthCell(x.ym, 'Share to pay ' + money(x.shareDue))}<td class="num">${money(x.drawn)}</td><td class="num">${money(x.share)}</td><td class="num">${money(x.sharePaid)}</td>
+      <td class="num"><b class="${x.shareDue > 0 ? 'neg' : ''}">${money(x.shareDue)}</b></td><td class="num c-amt"><b>${money(x.got)}</b></td><td class="num">${icon('right', 'chev')}</td>`,
+    entries: tx, edit: () => ownerModal(o), del: () => deleteOwner(o)
+  });
 }
 // Edit and Delete of the person or vendor a sheet is about
 const sheetEdit = (edit, del) => `<button class="ghost danger" ${act(() => { closeModal(); del(); })}>Delete</button><button class="ghost" ${act(edit)}>Edit</button>`;
@@ -2241,6 +2339,7 @@ function pageHelpers() {
   const P = UI.helperPeriod, r = periodRange(P);
   setTools(`<button ${act(() => helperModal())}>+ Add helper</button>`);
   const actions = h => `<td class="num" style="white-space:nowrap">
+        <button class="sm ghost" ${act(() => helperSheet(h))}>History</button>
         <button class="sm ghost" ${act(() => helperTxModal(h, 'bonus'))}>+ Bonus</button>
         <button class="sm keep" ${act(() => helperTxModal(h, 'salary'))}>Pay</button>
         <button class="link" ${act(() => helperModal(h))}>Edit</button>
@@ -2313,7 +2412,7 @@ function ownerModal(o) {
   });
 }
 
-function ownerTxModal(type, ownerId, preset = {}) {
+function ownerTxModal(type, ownerId, preset = {}, after) {
   const titles = { withdraw: 'Amount taken from daily profit', share: 'Pay month-end profit share', reimburse: 'Repay owner for pocket expenses' };
   const fields = [
     { name: 'ownerId', label: 'Owner', type: 'select', options: ownerOptions(), value: ownerId },
@@ -2323,7 +2422,7 @@ function ownerTxModal(type, ownerId, preset = {}) {
   if (type === 'share') fields.push({ name: 'month', label: 'Profit share for month', type: 'month', value: preset.month || UI.ownerMonth, required: true });
   fields.push({ name: 'note', label: 'Note', cls: 'wide' });
   formModal({
-    title: titles[type], fields,
+    title: titles[type], fields, after,
     onSave: async d => {
       if (!d.amount) return false;
       S.ownerTx.push({ id: uid(), type, month: d.month || d.date.slice(0, 7), ...d });
@@ -2342,8 +2441,8 @@ function pageOwners() {
   const upto = r.to > today() ? today() : r.to;
   const pf = P.mode === 'month' ? sh.f : figures(r.from, upto < r.from ? r.from : upto);
 
-  const ownerRows = S.owners.map(o => `<tr data-k="${o.id}"><td>${who(face(S.owners, o.id), `<b>${esc(o.name)}</b>`)}</td><td class="num">${num(o.share)}%</td>
-    <td class="num"><button class="link" ${act(() => ownerModal(o))}>Edit</button><button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteOwner(o))}>${icon('x')}</button></td></tr>`);
+  const ownerRows = S.owners.map(o => `<tr class="clickable" data-k="${o.id}" ${act(() => ownerSheet(o))}><td>${who(face(S.owners, o.id), `<b>${esc(o.name)}</b>`)}</td><td class="num">${num(o.share)}%</td>
+    <td class="num" style="white-space:nowrap"><button class="sm ghost" ${act(() => ownerSheet(o))}>History</button> <button class="link" ${act(() => ownerModal(o))}>Edit</button><button class="link del" aria-label="Delete" title="Delete" ${act(() => deleteOwner(o))}>${icon('x')}</button></td></tr>`);
 
   // pocket expenses
   const pocketCards = S.owners.map(o => {
@@ -2370,14 +2469,14 @@ function pageOwners() {
 
   // drawings & share
   const shareRows = P.mode === 'month'
-    ? sh.rows.map(x => `<tr><td>${who(face(S.owners, x.o.id), `<b>${esc(x.o.name)}</b> <span class="muted">(${num(x.o.share)}%)</span>`)}</td>
+    ? sh.rows.map(x => `<tr class="clickable" ${act(() => ownerSheet(x.o))}><td>${who(face(S.owners, x.o.id), `<b>${esc(x.o.name)}</b> <span class="muted">(${num(x.o.share)}%)</span>`)}</td>
       <td class="num">${money(x.drawn)}</td><td class="num">${money(x.share)}</td><td class="num"><b>${money(x.total)}</b></td>
       <td class="num">${money(x.sharePaid)}</td><td class="num"><b class="${x.shareDue > 0 ? 'neg' : ''}">${money(x.shareDue)}</b></td>
       <td class="num"><button class="sm" ${act(() => ownerTxModal('share', x.o.id, { amount: x.shareDue > 0 ? round2(x.shareDue) : '', month: ym }))}>Pay share</button></td></tr>`)
     : S.owners.map(o => {
       const taken = sum(pf.withdrawals.filter(t => t.ownerId === o.id), t => t.amount);
       const share = sum(S.ownerTx.filter(t => t.type === 'share' && t.ownerId === o.id && inPeriod(r, t.date)), t => t.amount);
-      return `<tr><td>${who(face(S.owners, o.id), `<b>${esc(o.name)}</b> <span class="muted">(${num(o.share)}%)</span>`)}</td>
+      return `<tr class="clickable" ${act(() => ownerSheet(o))}><td>${who(face(S.owners, o.id), `<b>${esc(o.name)}</b> <span class="muted">(${num(o.share)}%)</span>`)}</td>
         <td class="num">${money(taken)}</td><td class="num">${money(share)}</td><td class="num"><b>${money(taken + share)}</b></td></tr>`;
     });
 
@@ -2389,7 +2488,7 @@ function pageOwners() {
   return `${S.owners.length && Math.abs(totalShare - 100) > 0.01 ? notice('shares', 'warn', `Owner shares add up to ${totalShare}% – they should add up to 100%.`) : ''}
   <div class="grid g-side">
     <div class="card"><h2>Owners &amp; profit share</h2>
-      ${table(['Owner', { t: 'Share', cls: 'num' }, ''], ownerRows, 'Add the owners first')}</div>
+      ${table(['Owner', { t: 'Share', cls: 'num' }, ''], ownerRows, 'Add the owners first', 'mid')}</div>
     <div class="card"><h2>Money spent from owners' own pockets</h2>
       <p class="hint">Any expense entered with "Paid from: owner's own pocket" shows here. Record a repayment when the business pays them back.</p>
       <div class="stats" style="margin:0">${pocketCards || '<div class="empty">No owners yet</div>'}</div></div>

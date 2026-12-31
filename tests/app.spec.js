@@ -376,6 +376,83 @@ test('shortcut hints can be hidden', async ({ page, isMobile }) => {
   await expect(page.locator('#nav .key').first()).toBeHidden();
 });
 
+test('a helper\'s history: any month, the total received and the salary left to pay', async ({ page }) => {
+  await openPage(page, 'helpers');
+  await page.evaluate(async () => {
+    S.helpers.push({ id: 'h1', name: 'Rahul', salary: 9000, from: '2025-01-01' }, { id: 'h2', name: 'Sunil', salary: 5000, from: '2026-11-01' });
+    // a stray old bill must not make a salary due for that month
+    S.expenses.push({ id: 'e0', date: '2026-02-01', category: 'Other', desc: 'Old bill', amount: 10, paidBy: 'business' });
+    S.helperTx.push({ id: 'a', helperId: 'h1', date: '2026-10-05', type: 'bonus', amount: 100, month: '2026-10' },
+      { id: 'b', helperId: 'h1', date: '2026-11-02', type: 'salary', amount: 8000, month: '2026-10' },
+      { id: 'c', helperId: 'h1', date: '2026-11-05', type: 'bonus', amount: 200, month: '2026-11' },
+      { id: 'd', helperId: 'h2', date: '2026-11-05', type: 'bonus', amount: 77, month: '2026-11' });
+    await save(); render();
+  });
+  await page.locator('#view tbody tr', { hasText: 'Rahul' }).first().locator('b').first().click();
+  const sheet = page.getByRole('dialog', { name: 'Rahul' });
+  await expect(tile(sheet, 'Received in November 2026')).toHaveText('₹200');
+  await expect(tile(sheet, 'Total received')).toHaveText('₹8,300');
+  await expect(tile(sheet, 'Salary left to pay')).toHaveText('₹10,000');
+  await expect(sheet.locator('tr[data-month]')).toHaveCount(2);
+  await expect(sheet.locator('.entries tbody tr')).toHaveCount(1);
+
+  // another month: from the list or with the arrows
+  await sheet.locator('tr[data-month="2026-10"]').click();
+  await expect(tile(sheet, 'Received in October 2026')).toHaveText('₹8,100');
+  await expect(sheet.locator('.entries tbody tr')).toHaveCount(2);
+
+  // the rest of that month's salary, and back to the history
+  await sheet.getByRole('button', { name: 'Pay salary' }).click();
+  const pay = page.getByRole('dialog', { name: 'Pay salary – Rahul' });
+  await expect(pay.getByLabel('Amount')).toHaveValue('1000');
+  await expect(pay.getByLabel('Counts toward salary of')).toHaveValue('2026-10');
+  await pay.getByRole('button', { name: 'Save' }).click();
+  await expect(tile(sheet, 'Received in October 2026')).toHaveText('₹9,100');
+  await expect(tile(sheet, 'Salary left to pay')).toHaveText('₹9,000');
+  await sheet.locator('.entries tbody tr', { hasText: '₹100' }).getByRole('button', { name: 'Delete' }).click();
+  await expect(tile(sheet, 'Received in October 2026')).toHaveText('₹9,000');
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(tile(sheet, 'Received in October 2026')).toHaveText('₹9,100');
+  await sheet.getByRole('button', { name: 'Close' }).click();
+  await expect(sheet).toBeHidden();
+});
+
+test('an owner\'s history: taken in a month, taken in total and left to be paid', async ({ page }) => {
+  await openPage(page, 'owners');
+  await page.evaluate(async () => {
+    S.owners.push({ id: 'o1', name: 'Asha', share: 50 }, { id: 'o2', name: 'Meera', share: 50 });
+    S.sales.push({ id: 's1', date: '2026-10-10', cash: 10000, online: 0 }, { id: 's2', date: '2026-11-10', cash: 6000, online: 0 });
+    S.expenses.push({ id: 'e1', date: '2026-11-03', category: 'Vegetables', desc: 'Onions', amount: 300, paidBy: 'o1' });
+    S.ownerTx.push({ id: 'a', ownerId: 'o1', date: '2026-10-11', type: 'withdraw', amount: 1000, month: '2026-10' },
+      { id: 'b', ownerId: 'o1', date: '2026-11-02', type: 'share', amount: 4000, month: '2026-10' },
+      { id: 'c', ownerId: 'o1', date: '2026-11-10', type: 'withdraw', amount: 500, month: '2026-11' });
+    await save(); render();
+  });
+  await page.locator('#view tbody tr', { hasText: 'Asha' }).first().getByRole('button', { name: 'History' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Asha' });
+  await expect(tile(sheet, 'Taken in November 2026')).toHaveText('₹500');
+  await expect(tile(sheet, 'Total taken')).toHaveText('₹5,500');
+  // October 4,500 − 4,000 · November 2,600 so far · 300 from the own pocket
+  await expect(tile(sheet, 'Left to be paid')).toHaveText('₹3,400');
+  await expect(sheet).toContainText('November 2026 is still running');
+  await expect(sheet.locator('.entries')).toContainText('Onions');
+
+  await sheet.getByRole('button', { name: 'Previous month' }).click();
+  await expect(tile(sheet, 'Taken in October 2026')).toHaveText('₹5,000');
+  await expect(sheet.getByRole('button', { name: 'Previous month' })).toBeFocused();
+  await sheet.getByRole('button', { name: 'Pay share' }).click();
+  const pay = page.getByRole('dialog', { name: 'Pay month-end profit share' });
+  await expect(pay.getByLabel('Amount')).toHaveValue('500');
+  await pay.getByRole('button', { name: 'Save' }).click();
+  await expect(tile(sheet, 'Total taken')).toHaveText('₹6,000');
+  await expect(tile(sheet, 'Left to be paid')).toHaveText('₹2,900');
+
+  await sheet.getByRole('button', { name: 'Repay own pocket' }).click();
+  await page.getByRole('dialog', { name: 'Repay owner for pocket expenses' }).getByRole('button', { name: 'Save' }).click();
+  await expect(tile(sheet, 'Left to be paid')).toHaveText('₹2,600');
+  await expect(tile(sheet, 'Total taken')).toHaveText('₹6,000');
+});
+
 test('amount left after the owners take their cut', async ({ page }) => {
   await openPage(page, 'owners');
   await page.getByRole('button', { name: '+ Add owner' }).click();

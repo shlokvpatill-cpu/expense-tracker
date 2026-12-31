@@ -2,6 +2,12 @@
 
 What changed in each version of the Expense Tracker. Newest first.
 
+## 2.1.0 – 31 Dec 2026 – History of each helper and owner
+- **A history for every owner:** what they took in a month, what they took in total, and how much is left to be paid to them (month-end share and money spent from their own pocket).
+- **A history for every helper:** what they received in a month and in total, and the salary left to pay.
+- Both list every month. Tap a month to see its entries, and pay, add, edit or delete from there.
+- Open it with the new "History" button, or by tapping the person.
+
 ## 2.0.0 – 26 Dec 2026 – A redesign after Apple's guidelines
 **A calmer look**
 - Black and grey in the dark theme, softer Steel in the light one. The page's colour is kept for money, icons and the one card that matters.
